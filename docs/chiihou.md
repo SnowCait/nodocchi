@@ -12,7 +12,7 @@ cargo run -p chiihou-client --bin chiihou-client -- \
 ```
 
 ```text
-usage: chiihou-client --channel <hanchan|tonpuu> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--auto-next] [--response-delay-ms <MILLISECONDS>]
+usage: chiihou-client --channel <hanchan|tonpuu> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-next] [--response-delay-ms <MILLISECONDS>]
 ```
 
 | 引数 | 必須 | 内容 |
@@ -20,6 +20,7 @@ usage: chiihou-client --channel <hanchan|tonpuu> [--agent normal|tsumogiri|nodoc
 | `--channel` | 必須 | `hanchan` または `tonpuu` |
 | `--agent` | 任意 | `normal`、`tsumogiri`、`nodocchi`、`menzen`。既定値は `normal`。各 Agent の位置づけは [麻雀 AI の概要](ai/overview.md#agent-構成) を参照 |
 | `--server-npub` | 任意 | server の NIP-19 `npub` または `nprofile`。省略時は既定 server |
+| `--relay` | 任意 | 接続先 relay の URL。複数回指定可能。指定時は指定した relay のみを使用し、省略時は既定 relay を使用する |
 | `--auto-next` | 任意 | 局終了ごとに `next` を1回送信する |
 | `--response-delay-ms` | 任意 | GET reply と自動 next の publish 前に入れる遅延。ミリ秒、既定値 `0` |
 
@@ -27,6 +28,18 @@ usage: chiihou-client --channel <hanchan|tonpuu> [--agent normal|tsumogiri|nodoc
 
 ```text
 npub1j0ng5hmm7mf47r939zqkpepwekenj6uqhd5x555pn80utevvavjsfgqem2
+```
+
+既定 relay は `wss://relay.nostr.wirednet.jp/` と `wss://yabu.me/` です。`nprofile` に含まれる relay ヒントは使用しません。
+
+接続先 relay を指定する例:
+
+```bash
+CHIIHOU_NSEC=nsec1... \
+cargo run -p chiihou-client --bin chiihou-client -- \
+  --channel hanchan \
+  --relay wss://relay.example.com/ \
+  --relay wss://relay2.example.com/
 ```
 
 server を上書きする例:

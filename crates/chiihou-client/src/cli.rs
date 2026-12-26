@@ -6,7 +6,7 @@ use nostr_sdk::prelude::{FromBech32, PublicKey};
 use crate::config::{CHIIHOU_SERVER_NPUB, ChiihouChannel, ChiihouConfigError, ChiihouNostrConfig};
 use crate::secret::{ChiihouSecretError, validate_chiihou_nsec};
 
-pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--auto-next] [--response-delay-ms <MILLISECONDS>]";
+pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-next] [--response-delay-ms <MILLISECONDS>]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChiihouAgentKind {
@@ -49,6 +49,7 @@ impl std::fmt::Display for ChiihouAgentKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChiihouCliArgs {
     pub server_npub: Option<String>,
+    pub relays: Vec<String>,
     pub channel: ChiihouChannel,
     pub agent: ChiihouAgentKind,
     pub auto_next: bool,
@@ -62,6 +63,7 @@ impl ChiihouCliArgs {
     {
         let mut args = args.into_iter();
         let mut server_npub = None;
+        let mut relays = Vec::new();
         let mut channel = None;
         let mut agent = None;
         let mut auto_next = false;
@@ -74,6 +76,13 @@ impl ChiihouCliArgs {
                         return Err(ChiihouCliError::DuplicateOption("--server-npub"));
                     }
                     server_npub = Some(args.next().ok_or(ChiihouCliError::MissingServerNpubValue)?);
+                }
+                "--relay" => {
+                    relays.push(
+                        args.next()
+                            .filter(|value| !value.starts_with("--"))
+                            .ok_or(ChiihouCliError::MissingRelayValue)?,
+                    );
                 }
                 "--channel" => {
                     if channel.is_some() {
@@ -122,6 +131,7 @@ impl ChiihouCliArgs {
 
         Ok(Self {
             server_npub,
+            relays,
             channel: channel.ok_or(ChiihouCliError::ChannelRequired)?,
             agent: agent.unwrap_or_default(),
             auto_next,
@@ -141,6 +151,9 @@ pub enum ChiihouCliError {
 
     #[error("--server-npub requires a value")]
     MissingServerNpubValue,
+
+    #[error("--relay requires a value")]
+    MissingRelayValue,
 
     #[error("--channel requires a value")]
     MissingChannelValue,
@@ -207,7 +220,16 @@ pub fn build_cli_nostr_config(
 ) -> Result<ChiihouNostrConfig, ChiihouStartupConfigError> {
     let valid_nsec = validate_chiihou_nsec(nsec)?;
     let server_npub = resolve_server_npub(args.server_npub.as_deref())?;
-    let config = ChiihouNostrConfig::new(&valid_nsec, &server_npub, args.channel)?;
+    let config = if args.relays.is_empty() {
+        ChiihouNostrConfig::new(&valid_nsec, &server_npub, args.channel)?
+    } else {
+        ChiihouNostrConfig::with_relays(
+            &valid_nsec,
+            &server_npub,
+            args.channel,
+            args.relays.clone(),
+        )?
+    };
     Ok(config)
 }
 
@@ -764,10 +786,58 @@ mod tests {
     }
 
     #[test]
+    fn config_uses_default_relays_when_omitted() {
+        let args = parse(&["--channel", "hanchan"]).unwrap();
+        let config = build_cli_nostr_config(&ai_nsec(), &args).unwrap();
+        assert_eq!(config.relay_urls(), crate::config::DEFAULT_RELAY_URLS);
+    }
+
+    #[test]
+    fn config_uses_only_specified_relay() {
+        let args = parse(&["--channel", "hanchan", "--relay", "wss://one.example"]).unwrap();
+        let config = build_cli_nostr_config(&ai_nsec(), &args).unwrap();
+        assert_eq!(config.relay_urls(), ["wss://one.example"]);
+    }
+
+    #[test]
+    fn config_uses_all_specified_relays_without_nprofile_hint() {
+        let profile = server_nprofile();
+        let args = parse(&[
+            "--channel",
+            "hanchan",
+            "--server-npub",
+            &profile,
+            "--relay",
+            "wss://one.example",
+            "--relay",
+            "wss://two.example",
+        ])
+        .unwrap();
+        let config = build_cli_nostr_config(&ai_nsec(), &args).unwrap();
+        assert_eq!(
+            config.relay_urls(),
+            ["wss://one.example", "wss://two.example"]
+        );
+    }
+
+    #[test]
+    fn rejects_missing_relay_value() {
+        assert_eq!(
+            parse(&["--channel", "hanchan", "--relay"]),
+            Err(ChiihouCliError::MissingRelayValue)
+        );
+        assert_eq!(
+            parse(&["--relay", "--channel", "hanchan"]),
+            Err(ChiihouCliError::MissingRelayValue)
+        );
+    }
+
+    #[test]
     fn builds_config_from_valid_inputs() {
         let args = ChiihouCliArgs {
             server_npub: Some(server_npub()),
             channel: ChiihouChannel::Hanchan,
+            relays: vec![],
             agent: ChiihouAgentKind::Normal,
             auto_next: false,
             response_delay_ms: 0,
@@ -786,6 +856,7 @@ mod tests {
         let args = ChiihouCliArgs {
             server_npub: None,
             channel: ChiihouChannel::Hanchan,
+            relays: vec![],
             agent: ChiihouAgentKind::Normal,
             auto_next: false,
             response_delay_ms: 0,
@@ -799,6 +870,7 @@ mod tests {
         let args = ChiihouCliArgs {
             server_npub: Some(server_nprofile()),
             channel: ChiihouChannel::Hanchan,
+            relays: vec![],
             agent: ChiihouAgentKind::Normal,
             auto_next: false,
             response_delay_ms: 0,
@@ -812,6 +884,7 @@ mod tests {
         let args = ChiihouCliArgs {
             server_npub: Some(server_npub()),
             channel: ChiihouChannel::Hanchan,
+            relays: vec![],
             agent: ChiihouAgentKind::Normal,
             auto_next: false,
             response_delay_ms: 0,
@@ -834,6 +907,7 @@ mod tests {
         let args = ChiihouCliArgs {
             server_npub: Some(hex),
             channel: ChiihouChannel::Hanchan,
+            relays: vec![],
             agent: ChiihouAgentKind::Normal,
             auto_next: false,
             response_delay_ms: 0,
