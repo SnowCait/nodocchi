@@ -1,7 +1,7 @@
 use bot_core::{MenzenAgent, NodocchiAgent, NormalAgent, TsumogiriAgent};
 use chiihou_client::{
-    ChiihouAgentKind, ChiihouCliArgs, ChiihouRuntimeOptions, USAGE, build_cli_nostr_config,
-    load_chiihou_nsec, run_chiihou_client_with_options,
+    ChiihouAgentKind, ChiihouCliArgs, ChiihouRuntimeOptions, GameOutput, USAGE,
+    build_cli_nostr_config, load_chiihou_nsec, run_chiihou_client_with_options_and_logging,
 };
 use tracing::info;
 
@@ -16,11 +16,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    let logging = client_logging::init(args.log_dir.is_some());
+    let output = args
+        .log_dir
+        .clone()
+        .map(|dir| GameOutput::new(dir, logging, args.agent));
 
     let nsec = load_chiihou_nsec()?;
     let config = build_cli_nostr_config(&nsec, &args)?;
@@ -50,19 +50,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.agent {
         ChiihouAgentKind::Normal => {
             let mut agent = NormalAgent;
-            run_chiihou_client_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options_and_logging(&config, options, &mut agent, output)
+                .await?;
         }
         ChiihouAgentKind::Tsumogiri => {
             let mut agent = TsumogiriAgent;
-            run_chiihou_client_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options_and_logging(&config, options, &mut agent, output)
+                .await?;
         }
         ChiihouAgentKind::Nodocchi => {
             let mut agent = NodocchiAgent;
-            run_chiihou_client_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options_and_logging(&config, options, &mut agent, output)
+                .await?;
         }
         ChiihouAgentKind::Menzen => {
             let mut agent = MenzenAgent::default();
-            run_chiihou_client_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options_and_logging(&config, options, &mut agent, output)
+                .await?;
         }
     }
 

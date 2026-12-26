@@ -1,0 +1,13 @@
+[package]
+name = "client-logging"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+time = { version = "0.3", features = ["local-offset"] }
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tracing = "0.1"

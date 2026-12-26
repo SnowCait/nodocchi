@@ -1,3 +1,8 @@
+pub use client_logging::LoggingError;
+use client_logging::{
+    FailClosed, FileControl, FileGuard, RoutedWriter, env_filter, open_log_file,
+    resolve_filter_policy,
+};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,36 +17,20 @@ use tracing_subscriber::layer::SubscriberExt;
 #[cfg(test)]
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Layer, fmt};
+use tracing_subscriber::{Layer, fmt};
 
-const DEFAULT_CONSOLE_FILTER: &str = "info";
-const INVESTIGATION_FILE_FILTER: &str = "info,\
-    bot_core::agent_decision=debug,\
-    bot_core::push_pull=debug,\
-    bot_core::discard_selection=trace,\
-    bot_core::defense=trace";
 pub(crate) const SLOW_REQUEST_TARGET: &str = "riichilab_client::slow_request";
-
-#[derive(Debug, thiserror::Error)]
-pub enum LoggingError {
-    #[error("failed to open log file {path}: {source}")]
-    OpenLogFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-}
 
 #[derive(Clone, Default)]
 pub struct LoggingControl {
-    normal: Arc<Mutex<Option<NonBlocking>>>,
+    normal: FileControl,
     slow: Arc<Mutex<Option<NonBlocking>>>,
     slow_request_count: Arc<AtomicUsize>,
 }
 
 pub struct LoggingGuard {
     control: LoggingControl,
-    _file_guard: Option<WorkerGuard>,
+    _file_guard: Option<FileGuard>,
     _slow_file_guard: WorkerGuard,
     slow_log_path: PathBuf,
 }
@@ -59,7 +48,6 @@ impl LoggingGuard {
 
 impl Drop for LoggingGuard {
     fn drop(&mut self) {
-        *self.control.normal.lock().unwrap() = None;
         *self.control.slow.lock().unwrap() = None;
     }
 }
@@ -67,18 +55,7 @@ impl Drop for LoggingGuard {
 impl LoggingControl {
     pub fn start(&self, path: &Path) -> LoggingGuard {
         self.slow_request_count.store(0, Ordering::Relaxed);
-        let file_guard = match open_log_file(path) {
-            Ok(file) => {
-                let (writer, guard) =
-                    tracing_appender::non_blocking(FailClosed::new(file, path, "log"));
-                *self.normal.lock().unwrap() = Some(writer);
-                Some(guard)
-            }
-            Err(error) => {
-                eprintln!("WARN log output disabled: {error}");
-                None
-            }
-        };
+        let file_guard = self.normal.start(path);
         let slow_log_path = slow_log_path(path);
         let (writer, slow_file_guard) =
             tracing_appender::non_blocking(LazySlowLogFile::new(slow_log_path.clone()));
@@ -88,22 +65,6 @@ impl LoggingControl {
             _file_guard: file_guard,
             _slow_file_guard: slow_file_guard,
             slow_log_path,
-        }
-    }
-}
-
-struct RoutedWriter(Option<NonBlocking>);
-impl Write for RoutedWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &mut self.0 {
-            Some(writer) => writer.write(buf),
-            None => Ok(buf.len()),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        match &mut self.0 {
-            Some(writer) => writer.flush(),
-            None => Ok(()),
         }
     }
 }
@@ -118,13 +79,13 @@ pub fn init(has_log_dir: bool) -> LoggingControl {
             .with_filter(regular_log_filter()),
     );
     if has_log_dir {
-        let normal = Arc::clone(&control.normal);
+        let normal = control.normal.clone();
         let slow = Arc::clone(&control.slow);
         subscriber
             .with(
                 fmt::layer()
                     .with_ansi(false)
-                    .with_writer(move || RoutedWriter(normal.lock().unwrap().clone()))
+                    .with_writer(move || normal.writer())
                     .with_filter(env_filter(
                         policy.file.as_deref().expect("file filter should exist"),
                     ))
@@ -145,75 +106,6 @@ pub fn init(has_log_dir: bool) -> LoggingControl {
         subscriber.init();
     }
     control
-}
-
-pub(crate) struct FailClosed<W> {
-    writer: Option<W>,
-    path: PathBuf,
-    label: &'static str,
-}
-
-impl<W> FailClosed<W> {
-    pub(crate) fn new(writer: W, path: &Path, label: &'static str) -> Self {
-        Self {
-            writer: Some(writer),
-            path: path.to_path_buf(),
-            label,
-        }
-    }
-}
-
-impl<W: Write> Write for FailClosed<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let Some(writer) = self.writer.as_mut() else {
-            return Ok(buf.len());
-        };
-        match writer.write(buf) {
-            Ok(size) => Ok(size),
-            Err(error) => {
-                eprintln!(
-                    "WARN {} output disabled for {}: {}",
-                    self.label,
-                    self.path.display(),
-                    error
-                );
-                self.writer = None;
-                Ok(buf.len())
-            }
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        if let Some(writer) = self.writer.as_mut()
-            && let Err(error) = writer.flush()
-        {
-            eprintln!(
-                "WARN {} output disabled for {}: {}",
-                self.label,
-                self.path.display(),
-                error
-            );
-            self.writer = None;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FilterPolicy {
-    console: String,
-    file: Option<String>,
-}
-
-// 環境変数の読み取りとは分離し、明示 RUST_LOG と file の有無だけから各 layer の policy を決める。
-// RUST_LOG があれば preset を足さず、console / file の両方で同じ明示値を source of truth にする。
-fn resolve_filter_policy(rust_log: Option<&str>, has_log_file: bool) -> FilterPolicy {
-    let console = rust_log.unwrap_or(DEFAULT_CONSOLE_FILTER).to_string();
-    let file = has_log_file.then(|| rust_log.unwrap_or(INVESTIGATION_FILE_FILTER).to_string());
-    FilterPolicy { console, file }
-}
-
-fn env_filter(directives: &str) -> EnvFilter {
-    EnvFilter::try_new(directives).unwrap_or_else(|_| EnvFilter::new(DEFAULT_CONSOLE_FILTER))
 }
 
 pub fn slow_log_path(log_file: &Path) -> PathBuf {
@@ -319,17 +211,6 @@ fn write_slow_request_completion_warning(
     Ok(())
 }
 
-fn open_log_file(path: &Path) -> Result<File, LoggingError> {
-    File::options()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|source| LoggingError::OpenLogFile {
-            path: path.to_path_buf(),
-            source,
-        })
-}
-
 #[cfg(test)]
 fn file_layer<S>(writer: NonBlocking) -> impl Layer<S>
 where
@@ -353,8 +234,9 @@ pub(crate) fn capture_investigation_log(name: &str, f: impl FnOnce()) -> String 
     let _ = std::fs::remove_file(&path);
 
     let (writer, guard) = tracing_appender::non_blocking(open_log_file(&path).unwrap());
-    let subscriber = tracing_subscriber::registry()
-        .with(file_layer(writer).with_filter(env_filter(INVESTIGATION_FILE_FILTER)));
+    let filter = resolve_filter_policy(None, true).file.unwrap();
+    let subscriber =
+        tracing_subscriber::registry().with(file_layer(writer).with_filter(env_filter(&filter)));
     tracing::subscriber::with_default(subscriber, f);
     drop(guard);
 
@@ -366,78 +248,6 @@ pub(crate) fn capture_investigation_log(name: &str, f: impl FnOnce()) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn failed_writes_disable_only_that_writer() {
-        struct BrokenWriter(Arc<AtomicUsize>);
-        impl Write for BrokenWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Err(io::Error::other("disk error"))
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let mut failed = FailClosed::new(
-            BrokenWriter(Arc::clone(&attempts)),
-            Path::new("failed"),
-            "test",
-        );
-        let mut healthy = FailClosed::new(Vec::new(), Path::new("healthy"), "test");
-        failed.write_all(b"first").unwrap();
-        failed.write_all(b"second").unwrap();
-        healthy.write_all(b"continues").unwrap();
-        assert_eq!(attempts.load(Ordering::Relaxed), 1);
-        assert_eq!(healthy.writer.unwrap(), b"continues");
-    }
-
-    #[test]
-    fn no_file_without_rust_log_uses_info_console_only() {
-        assert_eq!(
-            resolve_filter_policy(None, false),
-            FilterPolicy {
-                console: DEFAULT_CONSOLE_FILTER.to_string(),
-                file: None,
-            }
-        );
-    }
-
-    #[test]
-    fn file_without_rust_log_uses_the_investigation_preset_only_for_file() {
-        assert_eq!(
-            resolve_filter_policy(None, true),
-            FilterPolicy {
-                console: DEFAULT_CONSOLE_FILTER.to_string(),
-                file: Some(INVESTIGATION_FILE_FILTER.to_string()),
-            }
-        );
-    }
-
-    #[test]
-    fn rust_log_without_file_overrides_the_console_filter() {
-        let directives = "bot_core::push_pull=trace";
-        assert_eq!(
-            resolve_filter_policy(Some(directives), false),
-            FilterPolicy {
-                console: directives.to_string(),
-                file: None,
-            }
-        );
-    }
-
-    #[test]
-    fn rust_log_with_file_overrides_both_filters_without_adding_the_preset() {
-        let directives = "bot_core::push_pull=trace";
-        assert_eq!(
-            resolve_filter_policy(Some(directives), true),
-            FilterPolicy {
-                console: directives.to_string(),
-                file: Some(directives.to_string()),
-            }
-        );
-    }
 
     #[test]
     fn slow_log_path_adds_suffix_before_log_extension() {
@@ -675,105 +485,5 @@ mod tests {
             String::from_utf8(output).unwrap(),
             "WARN 2 slow request_action responses detected: logs/ranked-slow.log\n"
         );
-    }
-
-    #[test]
-    fn per_layer_filters_keep_console_quiet_and_record_investigation_targets() {
-        let console_path = temp_log_path("investigation-console-filter");
-        let file_path = temp_log_path("investigation-file-filter");
-        let _ = std::fs::remove_file(&console_path);
-        let _ = std::fs::remove_file(&file_path);
-
-        let (console_writer, console_guard) =
-            tracing_appender::non_blocking(open_log_file(&console_path).unwrap());
-        let (file_writer, file_guard) =
-            tracing_appender::non_blocking(open_log_file(&file_path).unwrap());
-        let subscriber = tracing_subscriber::registry()
-            .with(file_layer(console_writer).with_filter(env_filter(DEFAULT_CONSOLE_FILTER)))
-            .with(file_layer(file_writer).with_filter(env_filter(INVESTIGATION_FILE_FILTER)));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(target: "unrelated", "unrelated info included");
-            tracing::debug!(target: "bot_core::agent_decision", "agent debug included");
-            tracing::debug!(target: "bot_core::push_pull", "push pull debug included");
-            tracing::trace!(target: "bot_core::discard_selection", "discard trace included");
-            tracing::trace!(target: "bot_core::defense", "defense trace included");
-            tracing::debug!(target: "unrelated", "unrelated debug excluded");
-            tracing::trace!(target: "unrelated", "unrelated trace excluded");
-        });
-        drop(console_guard);
-        drop(file_guard);
-
-        let console_contents = std::fs::read_to_string(&console_path).unwrap();
-        let file_contents = std::fs::read_to_string(&file_path).unwrap();
-        let _ = std::fs::remove_file(&console_path);
-        let _ = std::fs::remove_file(&file_path);
-
-        assert!(
-            console_contents.contains("unrelated info included"),
-            "{console_contents}"
-        );
-        for excluded in [
-            "agent debug included",
-            "push pull debug included",
-            "discard trace included",
-            "defense trace included",
-            "unrelated debug excluded",
-            "unrelated trace excluded",
-        ] {
-            assert!(
-                !console_contents.contains(excluded),
-                "{excluded}: {console_contents}"
-            );
-        }
-
-        for included in [
-            "unrelated info included",
-            "agent debug included",
-            "push pull debug included",
-            "discard trace included",
-            "defense trace included",
-        ] {
-            assert!(
-                file_contents.contains(included),
-                "{included}: {file_contents}"
-            );
-        }
-        for excluded in ["unrelated debug excluded", "unrelated trace excluded"] {
-            assert!(
-                !file_contents.contains(excluded),
-                "{excluded}: {file_contents}"
-            );
-        }
-    }
-
-    #[test]
-    fn file_layer_writes_events_without_ansi_escape_sequence() {
-        let path = temp_log_path("no-ansi");
-        let _ = std::fs::remove_file(&path);
-
-        let (writer, guard) = tracing_appender::non_blocking(open_log_file(&path).unwrap());
-        let subscriber = tracing_subscriber::registry().with(file_layer(writer));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(request_id = 1, "action sent");
-        });
-        drop(guard);
-
-        let contents = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-
-        assert!(contents.contains("action sent"), "{contents}");
-        assert!(contents.contains("request_id=1"), "{contents}");
-        assert!(!contents.contains('\u{1b}'), "{contents:?}");
-    }
-
-    #[test]
-    fn open_log_file_fails_for_missing_directory() {
-        let path = temp_log_path("missing-dir").join("nested.log");
-        let error = open_log_file(&path).unwrap_err();
-        let LoggingError::OpenLogFile {
-            path: reported_path,
-            ..
-        } = error;
-        assert_eq!(reported_path, path);
     }
 }

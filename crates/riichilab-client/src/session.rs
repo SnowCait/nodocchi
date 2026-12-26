@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tracing::info;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -38,30 +38,13 @@ impl GameOutput {
             eprintln!("WARN game output disabled: start_game has no valid game_uuid");
             return;
         };
-        let now = match time::OffsetDateTime::now_local() {
-            Ok(now) => now,
-            Err(error) => {
-                eprintln!("WARN game output disabled: cannot determine local date: {error}");
-                return;
-            }
+        let Some(directory) = client_logging::local_date_directory(&self.directory) else {
+            return;
         };
-        self.start_on_date(game_uuid, now.date());
+        self.start_in_directory(game_uuid, &directory);
     }
 
-    fn start_on_date(&mut self, game_uuid: &str, date: time::Date) {
-        let directory = self.directory.join(format!(
-            "{:04}{:02}{:02}",
-            date.year(),
-            u8::from(date.month()),
-            date.day()
-        ));
-        if let Err(error) = std::fs::create_dir_all(&directory) {
-            eprintln!(
-                "WARN game output disabled: cannot create {}: {error}",
-                directory.display()
-            );
-            return;
-        }
+    fn start_in_directory(&mut self, game_uuid: &str, directory: &Path) {
         let log_path = directory.join(format!("{game_uuid}.log"));
         self.log_guard = Some(self.logging.start(&log_path));
         if self.capture_enabled {
@@ -104,30 +87,26 @@ fn valid_game_uuid(id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::capture::CaptureRecord;
-    use time::{Date, Month};
 
     const GAME: &str = "3f2a9c1e-5b7d-4e8a-9c16-0d2f4a6b8c1e";
     fn temp_dir(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("riichilab-session-{}-{name}", std::process::id()))
     }
-    fn date() -> Date {
-        Date::from_calendar_date(2026, Month::December, 31).unwrap()
-    }
 
     #[test]
-    fn game_outputs_keep_start_date_and_capture_order() {
+    fn game_outputs_keep_log_and_capture_together_in_order() {
         let base = temp_dir("capture");
         let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
         let mut output = GameOutput::new(
             base.clone(),
             true,
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
-        let folder = base.join("20261231");
-        assert!(folder.join(format!("{GAME}.log")).exists());
-        assert!(!folder.join(format!("{GAME}-slow.log")).exists());
+        output.start_in_directory(GAME, &base);
+        assert!(base.join(format!("{GAME}.log")).exists());
+        assert!(!base.join(format!("{GAME}-slow.log")).exists());
         let capture = output.capture().unwrap();
         capture.write_server_event(&format!(
             r#"{{"type":"start_game","id":0,"game_uuid":"{GAME}"}}"#
@@ -135,7 +114,7 @@ mod tests {
         capture.write_client_action(r#"{"type":"none","request_id":1}"#);
         capture.write_server_event(r#"{"type":"end_game","scores":[25000,25000,25000,25000]}"#);
         drop(output);
-        let text = std::fs::read_to_string(folder.join(format!("{GAME}-capture.jsonl"))).unwrap();
+        let text = std::fs::read_to_string(base.join(format!("{GAME}-capture.jsonl"))).unwrap();
         let records: Vec<_> = text
             .lines()
             .map(|line| CaptureRecord::from_json_line(line).unwrap())
@@ -148,7 +127,7 @@ mod tests {
             ["start_game", "none", "end_game"]
         );
         assert_eq!(records[0].event()["game_uuid"], GAME);
-        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 2);
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -156,22 +135,20 @@ mod tests {
     fn failed_normal_log_does_not_prevent_capture_and_capture_is_optional() {
         let base = temp_dir("log-failure");
         let _ = std::fs::remove_dir_all(&base);
-        let folder = base.join("20261231");
-        std::fs::create_dir_all(folder.join(format!("{GAME}.log"))).unwrap();
+        std::fs::create_dir_all(base.join(format!("{GAME}.log"))).unwrap();
         let mut output = GameOutput::new(
             base.clone(),
             true,
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
+        output.start_in_directory(GAME, &base);
         output
             .capture()
             .unwrap()
             .write_server_event(r#"{"type":"validation_result","passed":true}"#);
         drop(output);
-        let contents =
-            std::fs::read_to_string(folder.join(format!("{GAME}-capture.jsonl"))).unwrap();
+        let contents = std::fs::read_to_string(base.join(format!("{GAME}-capture.jsonl"))).unwrap();
         assert_eq!(
             CaptureRecord::from_json_line(contents.trim())
                 .unwrap()
@@ -180,16 +157,17 @@ mod tests {
         );
         std::fs::remove_dir_all(&base).unwrap();
 
+        std::fs::create_dir_all(&base).unwrap();
         let mut output = GameOutput::new(
             base.clone(),
             false,
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
+        output.start_in_directory(GAME, &base);
         assert!(output.capture().is_none());
         drop(output);
-        assert!(!folder.join(format!("{GAME}-capture.jsonl")).exists());
+        assert!(!base.join(format!("{GAME}-capture.jsonl")).exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -197,18 +175,17 @@ mod tests {
     fn failed_capture_does_not_prevent_log_and_invalid_paths_are_rejected() {
         let base = temp_dir("capture-failure");
         let _ = std::fs::remove_dir_all(&base);
-        let folder = base.join("20261231");
-        std::fs::create_dir_all(folder.join(format!("{GAME}-capture.jsonl"))).unwrap();
+        std::fs::create_dir_all(base.join(format!("{GAME}-capture.jsonl"))).unwrap();
         let mut output = GameOutput::new(
             base.clone(),
             true,
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
+        output.start_in_directory(GAME, &base);
         assert!(output.capture().is_none());
         drop(output);
-        assert!(folder.join(format!("{GAME}.log")).is_file());
+        assert!(base.join(format!("{GAME}.log")).is_file());
         assert!(!valid_game_uuid("../../path"));
         assert!(valid_game_uuid(GAME));
         std::fs::remove_dir_all(base).unwrap();

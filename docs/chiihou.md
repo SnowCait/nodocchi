@@ -12,7 +12,7 @@ cargo run -p chiihou-client --bin chiihou-client -- \
 ```
 
 ```text
-usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-join] [--auto-next] [--response-delay-ms <MILLISECONDS>]
+usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--log-dir <PATH>] [--auto-join] [--auto-next] [--response-delay-ms <MILLISECONDS>]
 ```
 
 | 引数 | 必須 | 内容 |
@@ -21,6 +21,7 @@ usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogir
 | `--agent` | 任意 | `normal`、`tsumogiri`、`nodocchi`、`menzen`。既定値は `normal`。各 Agent の位置づけは [麻雀 AI の概要](ai/overview.md#agent-構成) を参照 |
 | `--server-npub` | 任意 | server の NIP-19 `npub` または `nprofile`。省略時は既定 server |
 | `--relay` | 任意 | 接続先 relay の URL。複数回指定可能。指定時は指定した relay のみを使用し、省略時は既定 relay を使用する |
+| `--log-dir` | 任意 | 対局ごとのログの保存先 |
 | `--auto-join` | 任意 | 起動時に一度だけ卓状態を取得し、自動参加する |
 | `--auto-next` | 任意 | 局終了ごとに `next` を1回送信する |
 | `--response-delay-ms` | 任意 | GET reply と自動 next の publish 前に入れる遅延。ミリ秒、既定値 `0` |
@@ -74,6 +75,12 @@ cargo run -p chiihou-client --bin chiihou-client -- \
   --auto-next \
   --response-delay-ms 5000
 ```
+
+## 対局ログ
+
+`--log-dir logs` を指定すると、受理した `NOTIFY gamestart` のイベント ID と開始時のローカル日付を使い、`logs/YYYYMMDD/{event_id}.log` に対局ごとのログを保存します。日付ディレクトリは自動作成し、対局中に日付が変わっても保存先は変わりません。対局終了後はファイルを閉じ、次の対局では別のファイルを作成します。未指定時と対局外はコンソールのみに出力します。
+
+コンソールの既定レベルは `info`、ファイルには [RiichiLab の調査用プリセット](riichilab.md#logging) を適用します。`RUST_LOG` を明示すると両方に適用します。保存先の作成や書き込みに失敗しても警告して対局を続行し、次の対局では保存を再試行します。
 
 ## 呼び出しによる参加
 

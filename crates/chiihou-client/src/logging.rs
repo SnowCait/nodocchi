@@ -1,0 +1,93 @@
+use std::path::{Path, PathBuf};
+
+use client_logging::{FileControl, FileGuard, local_date_directory};
+use nostr_sdk::prelude::EventId;
+
+use crate::cli::ChiihouAgentKind;
+
+pub struct GameOutput {
+    directory: PathBuf,
+    logging: FileControl,
+    agent: ChiihouAgentKind,
+    guard: Option<FileGuard>,
+}
+
+impl GameOutput {
+    pub fn new(directory: PathBuf, logging: FileControl, agent: ChiihouAgentKind) -> Self {
+        Self {
+            directory,
+            logging,
+            agent,
+            guard: None,
+        }
+    }
+
+    pub(crate) fn start(&mut self, event_id: EventId) {
+        self.guard = None;
+        let Some(directory) = local_date_directory(&self.directory) else {
+            return;
+        };
+        self.start_in_directory(event_id, &directory);
+    }
+
+    fn start_in_directory(&mut self, event_id: EventId, directory: &Path) {
+        self.guard = self
+            .logging
+            .start(&directory.join(format!("{event_id}.log")));
+        tracing::info!(version = %env!("CARGO_PKG_VERSION"), git_revision = %env!("GIT_REVISION"), agent_kind = %self.agent, %event_id, "game logging started");
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.guard = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[test]
+    fn logs_are_separated_by_match_and_recover_after_open_failure() {
+        let base = std::env::temp_dir().join(format!("chiihou-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let ids = [1, 2, 3].map(|n| EventId::from_hex(&format!("{n:064x}")).unwrap());
+        std::fs::create_dir(base.join(format!("{}.log", ids[1]))).unwrap();
+        let control = FileControl::default();
+        let writer = control.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(move || writer.writer()),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let mut output = GameOutput::new(base.clone(), control, ChiihouAgentKind::Normal);
+            tracing::info!("outside before");
+            output.start_in_directory(ids[0], &base);
+            tracing::info!("first game");
+            output.finish();
+            tracing::info!("outside between");
+            output.start_in_directory(ids[1], &base);
+            tracing::info!("failed game continues");
+            output.finish();
+            output.start_in_directory(ids[2], &base);
+            tracing::info!("third game");
+            output.finish();
+            tracing::info!("outside after");
+        });
+        let first = std::fs::read_to_string(base.join(format!("{}.log", ids[0]))).unwrap();
+        let third = std::fs::read_to_string(base.join(format!("{}.log", ids[2]))).unwrap();
+        assert!(first.contains("first game") && !first.contains("third game"));
+        assert!(third.contains("third game") && !third.contains("first game"));
+        for log in [&first, &third] {
+            assert!(
+                log.contains("version=")
+                    && log.contains("git_revision=")
+                    && log.contains("agent_kind=normal")
+            );
+            assert!(!log.contains("outside") && !log.contains("failed game continues"));
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}

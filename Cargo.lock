@@ -331,6 +331,7 @@ version = "0.1.0"
 dependencies = [
  "bot-core",
  "bot-logic",
+ "client-logging",
  "nostr-sdk",
  "thiserror 2.0.20",
  "tokio",
@@ -347,6 +348,17 @@ dependencies = [
  "crypto-common 0.1.7",
  "inout",
  "zeroize",
+]
+
+[[package]]
+name = "client-logging"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
+ "time",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1382,13 +1394,13 @@ version = "0.1.0"
 dependencies = [
  "bot-core",
  "bot-logic",
+ "client-logging",
  "futures-util",
  "riichienv-core",
  "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",

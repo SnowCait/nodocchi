@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nostr_sdk::prelude::nip19::Nip19Profile;
@@ -6,7 +7,7 @@ use nostr_sdk::prelude::{FromBech32, PublicKey};
 use crate::config::{CHIIHOU_SERVER_NPUB, ChiihouChannel, ChiihouConfigError, ChiihouNostrConfig};
 use crate::secret::{ChiihouSecretError, validate_chiihou_nsec};
 
-pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-join] [--auto-next] [--response-delay-ms <MILLISECONDS>]";
+pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--log-dir <PATH>] [--auto-join] [--auto-next] [--response-delay-ms <MILLISECONDS>]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChiihouAgentKind {
@@ -48,6 +49,7 @@ impl std::fmt::Display for ChiihouAgentKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChiihouCliArgs {
+    pub log_dir: Option<PathBuf>,
     pub server_npub: Option<String>,
     pub relays: Vec<String>,
     pub channel: ChiihouChannel,
@@ -63,6 +65,7 @@ impl ChiihouCliArgs {
         I: IntoIterator<Item = String>,
     {
         let mut args = args.into_iter();
+        let mut log_dir = None;
         let mut server_npub = None;
         let mut relays = Vec::new();
         let mut channel = None;
@@ -73,6 +76,16 @@ impl ChiihouCliArgs {
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "--log-dir" => {
+                    if log_dir.is_some() {
+                        return Err(ChiihouCliError::DuplicateOption("--log-dir"));
+                    }
+                    log_dir = Some(PathBuf::from(
+                        args.next()
+                            .filter(|value| !value.starts_with('-'))
+                            .ok_or(ChiihouCliError::MissingLogDirValue)?,
+                    ));
+                }
                 "--server-npub" => {
                     if server_npub.is_some() {
                         return Err(ChiihouCliError::DuplicateOption("--server-npub"));
@@ -138,6 +151,7 @@ impl ChiihouCliArgs {
         }
 
         Ok(Self {
+            log_dir,
             server_npub,
             relays,
             channel: channel.ok_or(ChiihouCliError::ChannelRequired)?,
@@ -157,6 +171,9 @@ impl ChiihouCliArgs {
 pub enum ChiihouCliError {
     #[error("unknown option: {0}")]
     UnknownOption(String),
+
+    #[error("--log-dir requires a value")]
+    MissingLogDirValue,
 
     #[error("--server-npub requires a value")]
     MissingServerNpubValue,
@@ -295,6 +312,29 @@ mod tests {
         assert_eq!(args.channel, ChiihouChannel::Hanchan);
         assert_eq!(args.agent, ChiihouAgentKind::Normal);
         assert!(!args.auto_next);
+    }
+
+    #[test]
+    fn parses_optional_log_directory() {
+        assert_eq!(parse(&["--channel", "hanchan"]).unwrap().log_dir, None);
+        assert_eq!(
+            parse(&["--log-dir", "logs", "--channel", "hanchan"])
+                .unwrap()
+                .log_dir,
+            Some(PathBuf::from("logs"))
+        );
+        assert_eq!(
+            parse(&["--channel", "hanchan", "--log-dir"]),
+            Err(ChiihouCliError::MissingLogDirValue)
+        );
+        assert_eq!(
+            parse(&["--log-dir", "--channel", "hanchan"]),
+            Err(ChiihouCliError::MissingLogDirValue)
+        );
+        assert_eq!(
+            parse(&["--channel", "hanchan", "--log-dir", "a", "--log-dir", "b"]),
+            Err(ChiihouCliError::DuplicateOption("--log-dir"))
+        );
     }
 
     #[test]
@@ -903,6 +943,7 @@ mod tests {
     #[test]
     fn builds_config_from_valid_inputs() {
         let args = ChiihouCliArgs {
+            log_dir: None,
             server_npub: Some(server_npub()),
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
@@ -923,6 +964,7 @@ mod tests {
     #[test]
     fn builds_config_with_default_server() {
         let args = ChiihouCliArgs {
+            log_dir: None,
             server_npub: None,
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
@@ -938,6 +980,7 @@ mod tests {
     #[test]
     fn builds_config_with_nprofile_server() {
         let args = ChiihouCliArgs {
+            log_dir: None,
             server_npub: Some(server_nprofile()),
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
@@ -953,6 +996,7 @@ mod tests {
     #[test]
     fn build_config_rejects_hex_nsec() {
         let args = ChiihouCliArgs {
+            log_dir: None,
             server_npub: Some(server_npub()),
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
@@ -977,6 +1021,7 @@ mod tests {
             .public_key()
             .to_hex();
         let args = ChiihouCliArgs {
+            log_dir: None,
             server_npub: Some(hex),
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
