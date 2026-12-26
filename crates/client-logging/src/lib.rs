@@ -49,6 +49,24 @@ pub fn date_directory(base: &Path, date: time::Date) -> io::Result<PathBuf> {
     Ok(directory)
 }
 
+/// 現在のローカル日付の保存先を作り、失敗時は警告して保存を見送る。
+pub fn local_date_directory(base: &Path) -> Option<PathBuf> {
+    let date = match time::OffsetDateTime::now_local() {
+        Ok(now) => now.date(),
+        Err(error) => {
+            eprintln!("WARN game output disabled: cannot determine local date: {error}");
+            return None;
+        }
+    };
+    match date_directory(base, date) {
+        Ok(directory) => Some(directory),
+        Err(error) => {
+            eprintln!("WARN game output disabled: cannot create {error}");
+            None
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct FileControl(Arc<Mutex<Option<NonBlocking>>>);
 

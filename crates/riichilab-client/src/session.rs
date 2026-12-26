@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tracing::info;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -38,24 +38,13 @@ impl GameOutput {
             eprintln!("WARN game output disabled: start_game has no valid game_uuid");
             return;
         };
-        let now = match time::OffsetDateTime::now_local() {
-            Ok(now) => now,
-            Err(error) => {
-                eprintln!("WARN game output disabled: cannot determine local date: {error}");
-                return;
-            }
+        let Some(directory) = client_logging::local_date_directory(&self.directory) else {
+            return;
         };
-        self.start_on_date(game_uuid, now.date());
+        self.start_in_directory(game_uuid, &directory);
     }
 
-    fn start_on_date(&mut self, game_uuid: &str, date: time::Date) {
-        let directory = match client_logging::date_directory(&self.directory, date) {
-            Ok(directory) => directory,
-            Err(error) => {
-                eprintln!("WARN game output disabled: cannot create {error}");
-                return;
-            }
-        };
+    fn start_in_directory(&mut self, game_uuid: &str, directory: &Path) {
         let log_path = directory.join(format!("{game_uuid}.log"));
         self.log_guard = Some(self.logging.start(&log_path));
         if self.capture_enabled {
@@ -118,7 +107,10 @@ mod tests {
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
+        output.start_in_directory(
+            GAME,
+            &client_logging::date_directory(&base, date()).unwrap(),
+        );
         let folder = base.join("20261231");
         assert!(folder.join(format!("{GAME}.log")).exists());
         assert!(!folder.join(format!("{GAME}-slow.log")).exists());
@@ -158,7 +150,10 @@ mod tests {
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
+        output.start_in_directory(
+            GAME,
+            &client_logging::date_directory(&base, date()).unwrap(),
+        );
         output
             .capture()
             .unwrap()
@@ -180,7 +175,10 @@ mod tests {
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
+        output.start_in_directory(
+            GAME,
+            &client_logging::date_directory(&base, date()).unwrap(),
+        );
         assert!(output.capture().is_none());
         drop(output);
         assert!(!folder.join(format!("{GAME}-capture.jsonl")).exists());
@@ -199,7 +197,10 @@ mod tests {
             LoggingControl::default(),
             AgentKind::Normal,
         );
-        output.start_on_date(GAME, date());
+        output.start_in_directory(
+            GAME,
+            &client_logging::date_directory(&base, date()).unwrap(),
+        );
         assert!(output.capture().is_none());
         drop(output);
         assert!(folder.join(format!("{GAME}.log")).is_file());

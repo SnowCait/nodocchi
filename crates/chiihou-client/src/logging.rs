@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use client_logging::{FileControl, FileGuard, date_directory};
+use client_logging::{FileControl, FileGuard, local_date_directory};
 use nostr_sdk::prelude::EventId;
 
 use crate::cli::ChiihouAgentKind;
@@ -24,24 +24,13 @@ impl GameOutput {
 
     pub(crate) fn start(&mut self, event_id: EventId) {
         self.guard = None;
-        let date = match time::OffsetDateTime::now_local() {
-            Ok(now) => now.date(),
-            Err(error) => {
-                eprintln!("WARN game output disabled: cannot determine local date: {error}");
-                return;
-            }
+        let Some(directory) = local_date_directory(&self.directory) else {
+            return;
         };
-        self.start_on_date(event_id, date);
+        self.start_in_directory(event_id, &directory);
     }
 
-    fn start_on_date(&mut self, event_id: EventId, date: time::Date) {
-        let directory = match date_directory(&self.directory, date) {
-            Ok(directory) => directory,
-            Err(error) => {
-                eprintln!("WARN game output disabled: cannot create {error}");
-                return;
-            }
-        };
+    fn start_in_directory(&mut self, event_id: EventId, directory: &Path) {
         self.guard = self
             .logging
             .start(&directory.join(format!("{event_id}.log")));
@@ -77,14 +66,23 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             let mut output = GameOutput::new(base.clone(), control, ChiihouAgentKind::Normal);
             tracing::info!("outside before");
-            output.start_on_date(ids[0], date);
+            output.start_in_directory(
+                ids[0],
+                &client_logging::date_directory(&base, date).unwrap(),
+            );
             tracing::info!("first game");
             output.finish();
             tracing::info!("outside between");
-            output.start_on_date(ids[1], date);
+            output.start_in_directory(
+                ids[1],
+                &client_logging::date_directory(&base, date).unwrap(),
+            );
             tracing::info!("failed game continues");
             output.finish();
-            output.start_on_date(ids[2], date);
+            output.start_in_directory(
+                ids[2],
+                &client_logging::date_directory(&base, date).unwrap(),
+            );
             tracing::info!("third game");
             output.finish();
             tracing::info!("outside after");

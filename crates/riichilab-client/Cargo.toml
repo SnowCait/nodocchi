@@ -20,5 +20,7 @@ futures-util = "0.3"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-time = { version = "0.3", features = ["local-offset"] }
 riichienv-core = "0.4.10"
+
+[dev-dependencies]
+time = "0.3"

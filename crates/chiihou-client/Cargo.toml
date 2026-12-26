@@ -5,11 +5,13 @@ edition.workspace = true
 
 [dependencies]
 client-logging = { path = "../client-logging" }
-time = { version = "0.3", features = ["local-offset"] }
 bot-core = { path = "../bot-core" }
 bot-logic = { path = "../bot-logic" }
 nostr-sdk.workspace = true
 thiserror.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tracing = "0.1"
+
+[dev-dependencies]
+time = "0.3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
