@@ -27,6 +27,7 @@ use crate::status::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChiihouRuntimeOptions {
+    pub auto_join: bool,
     pub auto_next: bool,
     pub response_delay: Duration,
 }
@@ -34,6 +35,7 @@ pub struct ChiihouRuntimeOptions {
 impl Default for ChiihouRuntimeOptions {
     fn default() -> Self {
         Self {
+            auto_join: false,
             auto_next: false,
             response_delay: Duration::ZERO,
         }
@@ -226,14 +228,44 @@ pub async fn run_chiihou_client_with_options<A: Agent>(
 ) -> Result<(), ChiihouRuntimeError> {
     let since = Timestamp::now();
     let client = connect_chiihou_client(config).await?;
-
     let mut notifications = client.notifications();
-
     let subscription_id = subscribe_chiihou_requests(&client, config, since).await?;
 
+    if options.auto_join {
+        let status =
+            fetch_chiihou_table_status(&client, config, CHIIHOU_STATUS_FETCH_TIMEOUT).await?;
+
+        match startup_command_for_status(&status) {
+            Some(command) => {
+                let event = sign_chiihou_startup_command(command, config)?;
+                publish_chiihou_event(&client, &event).await?;
+                tracing::info!(
+                    command = %command,
+                    status = %status,
+                    event_id = %event.id,
+                    "published chiihou startup command"
+                );
+            }
+            None => {
+                if let ChiihouTableStatus::Unknown(content) = &status {
+                    tracing::warn!(
+                        status = %status,
+                        content = %content,
+                        "unknown chiihou table status; skipping startup command"
+                    );
+                } else {
+                    tracing::info!(
+                        status = %status,
+                        "no chiihou startup command is required"
+                    );
+                }
+            }
+        }
+    }
+
     run_chiihou_request_loop(
-        &client,
-        &mut notifications,
+        async || notifications.next().await,
+        async |event: Event| publish_chiihou_event(&client, &event).await,
         subscription_id,
         config,
         options,
@@ -252,54 +284,11 @@ pub async fn run_chiihou_client_auto_enter<A: Agent>(
 
 pub async fn run_chiihou_client_auto_enter_with_options<A: Agent>(
     config: &ChiihouNostrConfig,
-    options: ChiihouRuntimeOptions,
+    mut options: ChiihouRuntimeOptions,
     agent: &mut A,
 ) -> Result<(), ChiihouRuntimeError> {
-    let since = Timestamp::now();
-    let client = connect_chiihou_client(config).await?;
-
-    let mut notifications = client.notifications();
-
-    let subscription_id = subscribe_chiihou_requests(&client, config, since).await?;
-
-    let status = fetch_chiihou_table_status(&client, config, CHIIHOU_STATUS_FETCH_TIMEOUT).await?;
-
-    match startup_command_for_status(&status) {
-        Some(command) => {
-            let event = sign_chiihou_startup_command(command, config)?;
-            publish_chiihou_event(&client, &event).await?;
-            tracing::info!(
-                command = %command,
-                status = %status,
-                event_id = %event.id,
-                "published chiihou startup command"
-            );
-        }
-        None => {
-            if let ChiihouTableStatus::Unknown(content) = &status {
-                tracing::warn!(
-                    status = %status,
-                    content = %content,
-                    "unknown chiihou table status; skipping startup command"
-                );
-            } else {
-                tracing::info!(
-                    status = %status,
-                    "no chiihou startup command is required"
-                );
-            }
-        }
-    }
-
-    run_chiihou_request_loop(
-        &client,
-        &mut notifications,
-        subscription_id,
-        config,
-        options,
-        agent,
-    )
-    .await
+    options.auto_join = true;
+    run_chiihou_client_with_options(config, options, agent).await
 }
 
 #[derive(Debug)]
@@ -324,9 +313,9 @@ fn classify_client_notification(
     }
 }
 
-async fn run_chiihou_request_loop<A, N>(
-    client: &Client,
-    notifications: &mut N,
+async fn run_chiihou_request_loop<A, N, P>(
+    mut receive: N,
+    mut publish: P,
     subscription_id: SubscriptionId,
     config: &ChiihouNostrConfig,
     options: ChiihouRuntimeOptions,
@@ -334,13 +323,14 @@ async fn run_chiihou_request_loop<A, N>(
 ) -> Result<(), ChiihouRuntimeError>
 where
     A: Agent,
-    N: StreamExt<Item = ClientNotification> + Unpin,
+    N: AsyncFnMut() -> Option<ClientNotification>,
+    P: AsyncFnMut(Event) -> Result<(), ChiihouRuntimeError>,
 {
     let mut seen = SeenEventIds::new();
     let mut controller =
         ChiihouLifecycleController::new(config.keys().public_key(), options.auto_next);
 
-    while let Some(notification) = notifications.next().await {
+    while let Some(notification) = receive().await {
         let event = match classify_client_notification(notification, &subscription_id) {
             ChiihouNotificationStep::Handle(event) => event,
             ChiihouNotificationStep::Ignore => continue,
@@ -357,12 +347,18 @@ where
             agent,
         ) {
             Ok(ChiihouIncomingAction::Ignore) => {}
+            Ok(ChiihouIncomingAction::Join(command)) => {
+                if controller.accepts_join_calls() {
+                    let command = sign_chiihou_startup_command(command, config)?;
+                    publish(command).await?;
+                }
+            }
             Ok(ChiihouIncomingAction::Reply(reply)) => {
                 sleep_response_delay(options.response_delay).await?;
 
                 match sign_outgoing_reply(&reply, config.keys()) {
                     Ok(signed) => {
-                        publish_chiihou_reply(client, &signed).await?;
+                        publish(signed).await?;
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -380,17 +376,20 @@ where
                         sleep_response_delay(options.response_delay).await?;
 
                         let next = sign_chiihou_next_command(config)?;
-                        publish_chiihou_event(client, &next).await?;
+                        let event_id = next.id;
+                        publish(next).await?;
                         tracing::info!(
-                            event_id = %next.id,
+                            event_id = %event_id,
                             trigger_event_id = %event.id,
                             "published chiihou next command"
                         );
                     }
                     ChiihouLifecycleEffect::EndGame => {
-                        let _ = client.unsubscribe(&subscription_id).await;
-                        tracing::info!("chiihou game ended");
-                        return Ok(());
+                        controller = ChiihouLifecycleController::new(
+                            config.keys().public_key(),
+                            options.auto_next,
+                        );
+                        tracing::info!("chiihou game ended; waiting for calls");
                     }
                 }
             }
@@ -1374,6 +1373,136 @@ nostr:npub1ai000 GET sutehai?"
             assert_eq!(context.oya(), Some(1));
             assert_eq!(context.reached(), &[false, true, false, false]);
         }
+    }
+
+    #[tokio::test]
+    async fn calls_are_published_only_when_idle_and_state_is_reset() {
+        use std::collections::VecDeque;
+
+        struct RecordingAgent(Vec<Vec<bot_logic::TileId>>);
+        impl Agent for RecordingAgent {
+            fn act(&mut self, ctx: &GameContext, legal_actions: &[LegalAction]) -> LegalAction {
+                self.0.push(ctx.dora_indicators().to_vec());
+                legal_actions.get(1).cloned().unwrap_or(LegalAction::None)
+            }
+        }
+
+        let config = config(ChiihouChannel::Hanchan);
+        let sub = SubscriptionId::new("chiihou");
+        let players: Vec<String> = (1..=4)
+            .map(|i| {
+                format!(
+                    "nostr:{}",
+                    Keys::parse(&format!("{i:064x}"))
+                        .unwrap()
+                        .public_key()
+                        .to_bech32()
+                        .unwrap()
+                )
+            })
+            .collect();
+        let server = server_keys();
+        let event =
+            |kind, content: &str| build_request_event(kind, content, &request_tags(), &server);
+        let idle_call = event(42, "join");
+        let started_call = event(42, "game started join");
+        let in_kyoku_call = event(20000, "in kyoku join");
+        let waiting_call = event(42, "waiting gamestart");
+        let end_scores = players
+            .iter()
+            .map(|p| format!("{p} 25000"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let events = vec![
+            idle_call,
+            event(42, &format!("NOTIFY gamestart 東 {}", players.join(" "))),
+            started_call.clone(),
+            event(42, &format!("NOTIFY kyokustart 東 {} 0 0", players[0])),
+            in_kyoku_call.clone(),
+            event(42, "NOTIFY dora 5p"),
+            event(42, &sutehai_content()),
+            event(42, "NOTIFY kyokuend"),
+            waiting_call.clone(),
+            event(42, &format!("NOTIFY gameend {end_scores}")),
+            started_call,
+            in_kyoku_call,
+            waiting_call,
+            event(20000, &sutehai_content()),
+            event(20000, "gamestart"),
+            build_request_event(42, "join", &request_tags(), &ai_keys()),
+        ];
+        let mut notifications: VecDeque<_> = events
+            .into_iter()
+            .map(|event| ClientNotification::Event {
+                relay_url: RelayUrl::parse("wss://relay.example.com").unwrap(),
+                subscription_id: sub.clone(),
+                event: Box::new(event),
+            })
+            .collect();
+        let mut published = Vec::new();
+        let mut agent = RecordingAgent(Vec::new());
+        run_chiihou_request_loop(
+            async || notifications.pop_front(),
+            async |event| {
+                published.push(event);
+                Ok(())
+            },
+            sub,
+            &config,
+            ChiihouRuntimeOptions::default(),
+            &mut agent,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(published.len(), 4);
+        assert_eq!(
+            published[0].content,
+            format!("nostr:{} join", config.event_config().server_npub)
+        );
+        assert_eq!(
+            published[3].content,
+            format!("nostr:{} gamestart", config.event_config().server_npub)
+        );
+        assert!(published[1].content.contains("sutehai?"));
+        assert!(published[2].content.contains("sutehai?"));
+        assert_eq!(agent.0.len(), 2);
+        assert_eq!(agent.0[0].len(), 1);
+        assert!(agent.0[1].is_empty());
+    }
+
+    #[tokio::test]
+    async fn join_call_is_published_without_response_delay() {
+        let config = config(ChiihouChannel::Hanchan);
+        let sub = SubscriptionId::new("chiihou");
+        let event = build_request_event(20000, "join", &request_tags(), &server_keys());
+        let mut notification = Some(ClientNotification::Event {
+            relay_url: RelayUrl::parse("wss://relay.example.com").unwrap(),
+            subscription_id: sub.clone(),
+            event: Box::new(event),
+        });
+        let mut published = Vec::new();
+        run_chiihou_request_loop(
+            async || notification.take(),
+            async |event| {
+                published.push(event);
+                Ok(())
+            },
+            sub,
+            &config,
+            ChiihouRuntimeOptions {
+                response_delay: Duration::MAX,
+                ..ChiihouRuntimeOptions::default()
+            },
+            &mut PickSecondAgent,
+        )
+        .await
+        .unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(
+            published[0].content,
+            format!("nostr:{} join", config.event_config().server_npub)
+        );
     }
 
     fn relay_url(url: &str) -> RelayUrl {
