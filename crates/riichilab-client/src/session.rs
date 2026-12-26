@@ -49,19 +49,13 @@ impl GameOutput {
     }
 
     fn start_on_date(&mut self, game_uuid: &str, date: time::Date) {
-        let directory = self.directory.join(format!(
-            "{:04}{:02}{:02}",
-            date.year(),
-            u8::from(date.month()),
-            date.day()
-        ));
-        if let Err(error) = std::fs::create_dir_all(&directory) {
-            eprintln!(
-                "WARN game output disabled: cannot create {}: {error}",
-                directory.display()
-            );
-            return;
-        }
+        let directory = match client_logging::date_directory(&self.directory, date) {
+            Ok(directory) => directory,
+            Err(error) => {
+                eprintln!("WARN game output disabled: cannot create {error}");
+                return;
+            }
+        };
         let log_path = directory.join(format!("{game_uuid}.log"));
         self.log_guard = Some(self.logging.start(&log_path));
         if self.capture_enabled {

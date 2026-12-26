@@ -9,11 +9,11 @@ use tracing::warn;
 use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
 
 use crate::convert::possible_actions_to_legal_actions;
-use crate::logging::FailClosed;
 use crate::observation::{
     DecodedObservation, ObservationError, ObservationPayload, game_context_from_decoded_observation,
 };
 use crate::protocol::{MjaiEvent, MjaiPossibleAction, TimeControl, parse_server_event_value};
+use client_logging::FailClosed;
 
 pub const CAPTURE_VERSION: u32 = 1;
 

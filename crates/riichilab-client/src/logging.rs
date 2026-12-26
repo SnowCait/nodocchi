@@ -1,3 +1,10 @@
+pub use client_logging::LoggingError;
+#[cfg(test)]
+use client_logging::{DEFAULT_CONSOLE_FILTER, FilterPolicy, INVESTIGATION_FILE_FILTER};
+use client_logging::{
+    FailClosed, FileControl, FileGuard, RoutedWriter, env_filter, open_log_file,
+    resolve_filter_policy,
+};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,36 +19,20 @@ use tracing_subscriber::layer::SubscriberExt;
 #[cfg(test)]
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Layer, fmt};
+use tracing_subscriber::{Layer, fmt};
 
-const DEFAULT_CONSOLE_FILTER: &str = "info";
-const INVESTIGATION_FILE_FILTER: &str = "info,\
-    bot_core::agent_decision=debug,\
-    bot_core::push_pull=debug,\
-    bot_core::discard_selection=trace,\
-    bot_core::defense=trace";
 pub(crate) const SLOW_REQUEST_TARGET: &str = "riichilab_client::slow_request";
-
-#[derive(Debug, thiserror::Error)]
-pub enum LoggingError {
-    #[error("failed to open log file {path}: {source}")]
-    OpenLogFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-}
 
 #[derive(Clone, Default)]
 pub struct LoggingControl {
-    normal: Arc<Mutex<Option<NonBlocking>>>,
+    normal: FileControl,
     slow: Arc<Mutex<Option<NonBlocking>>>,
     slow_request_count: Arc<AtomicUsize>,
 }
 
 pub struct LoggingGuard {
     control: LoggingControl,
-    _file_guard: Option<WorkerGuard>,
+    _file_guard: Option<FileGuard>,
     _slow_file_guard: WorkerGuard,
     slow_log_path: PathBuf,
 }
@@ -59,7 +50,6 @@ impl LoggingGuard {
 
 impl Drop for LoggingGuard {
     fn drop(&mut self) {
-        *self.control.normal.lock().unwrap() = None;
         *self.control.slow.lock().unwrap() = None;
     }
 }
@@ -67,18 +57,7 @@ impl Drop for LoggingGuard {
 impl LoggingControl {
     pub fn start(&self, path: &Path) -> LoggingGuard {
         self.slow_request_count.store(0, Ordering::Relaxed);
-        let file_guard = match open_log_file(path) {
-            Ok(file) => {
-                let (writer, guard) =
-                    tracing_appender::non_blocking(FailClosed::new(file, path, "log"));
-                *self.normal.lock().unwrap() = Some(writer);
-                Some(guard)
-            }
-            Err(error) => {
-                eprintln!("WARN log output disabled: {error}");
-                None
-            }
-        };
+        let file_guard = self.normal.start(path);
         let slow_log_path = slow_log_path(path);
         let (writer, slow_file_guard) =
             tracing_appender::non_blocking(LazySlowLogFile::new(slow_log_path.clone()));
@@ -88,22 +67,6 @@ impl LoggingControl {
             _file_guard: file_guard,
             _slow_file_guard: slow_file_guard,
             slow_log_path,
-        }
-    }
-}
-
-struct RoutedWriter(Option<NonBlocking>);
-impl Write for RoutedWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &mut self.0 {
-            Some(writer) => writer.write(buf),
-            None => Ok(buf.len()),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        match &mut self.0 {
-            Some(writer) => writer.flush(),
-            None => Ok(()),
         }
     }
 }
@@ -118,13 +81,13 @@ pub fn init(has_log_dir: bool) -> LoggingControl {
             .with_filter(regular_log_filter()),
     );
     if has_log_dir {
-        let normal = Arc::clone(&control.normal);
+        let normal = control.normal.clone();
         let slow = Arc::clone(&control.slow);
         subscriber
             .with(
                 fmt::layer()
                     .with_ansi(false)
-                    .with_writer(move || RoutedWriter(normal.lock().unwrap().clone()))
+                    .with_writer(move || normal.writer())
                     .with_filter(env_filter(
                         policy.file.as_deref().expect("file filter should exist"),
                     ))
@@ -145,75 +108,6 @@ pub fn init(has_log_dir: bool) -> LoggingControl {
         subscriber.init();
     }
     control
-}
-
-pub(crate) struct FailClosed<W> {
-    writer: Option<W>,
-    path: PathBuf,
-    label: &'static str,
-}
-
-impl<W> FailClosed<W> {
-    pub(crate) fn new(writer: W, path: &Path, label: &'static str) -> Self {
-        Self {
-            writer: Some(writer),
-            path: path.to_path_buf(),
-            label,
-        }
-    }
-}
-
-impl<W: Write> Write for FailClosed<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let Some(writer) = self.writer.as_mut() else {
-            return Ok(buf.len());
-        };
-        match writer.write(buf) {
-            Ok(size) => Ok(size),
-            Err(error) => {
-                eprintln!(
-                    "WARN {} output disabled for {}: {}",
-                    self.label,
-                    self.path.display(),
-                    error
-                );
-                self.writer = None;
-                Ok(buf.len())
-            }
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        if let Some(writer) = self.writer.as_mut()
-            && let Err(error) = writer.flush()
-        {
-            eprintln!(
-                "WARN {} output disabled for {}: {}",
-                self.label,
-                self.path.display(),
-                error
-            );
-            self.writer = None;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FilterPolicy {
-    console: String,
-    file: Option<String>,
-}
-
-// 環境変数の読み取りとは分離し、明示 RUST_LOG と file の有無だけから各 layer の policy を決める。
-// RUST_LOG があれば preset を足さず、console / file の両方で同じ明示値を source of truth にする。
-fn resolve_filter_policy(rust_log: Option<&str>, has_log_file: bool) -> FilterPolicy {
-    let console = rust_log.unwrap_or(DEFAULT_CONSOLE_FILTER).to_string();
-    let file = has_log_file.then(|| rust_log.unwrap_or(INVESTIGATION_FILE_FILTER).to_string());
-    FilterPolicy { console, file }
-}
-
-fn env_filter(directives: &str) -> EnvFilter {
-    EnvFilter::try_new(directives).unwrap_or_else(|_| EnvFilter::new(DEFAULT_CONSOLE_FILTER))
 }
 
 pub fn slow_log_path(log_file: &Path) -> PathBuf {
@@ -319,17 +213,6 @@ fn write_slow_request_completion_warning(
     Ok(())
 }
 
-fn open_log_file(path: &Path) -> Result<File, LoggingError> {
-    File::options()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|source| LoggingError::OpenLogFile {
-            path: path.to_path_buf(),
-            source,
-        })
-}
-
 #[cfg(test)]
 fn file_layer<S>(writer: NonBlocking) -> impl Layer<S>
 where
@@ -385,12 +268,14 @@ mod tests {
             Path::new("failed"),
             "test",
         );
-        let mut healthy = FailClosed::new(Vec::new(), Path::new("healthy"), "test");
+        let mut output = Vec::new();
+        let mut healthy = FailClosed::new(&mut output, Path::new("healthy"), "test");
         failed.write_all(b"first").unwrap();
         failed.write_all(b"second").unwrap();
         healthy.write_all(b"continues").unwrap();
         assert_eq!(attempts.load(Ordering::Relaxed), 1);
-        assert_eq!(healthy.writer.unwrap(), b"continues");
+        drop(healthy);
+        assert_eq!(output, b"continues");
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod decision;
 pub mod event;
 pub mod handler;
 pub mod lifecycle;
+pub mod logging;
 pub mod match_state;
 pub mod nostr_adapter;
 pub mod protocol;
@@ -92,7 +93,7 @@ pub use runtime::{
     connect_chiihou_client, process_and_sign_nostr_event, publish_chiihou_event,
     publish_chiihou_reply, run_chiihou_client, run_chiihou_client_auto_enter,
     run_chiihou_client_auto_enter_with_options, run_chiihou_client_with_options,
-    subscribe_chiihou_requests,
+    run_chiihou_client_with_options_and_logging, subscribe_chiihou_requests,
 };
 pub use status::{
     CHIIHOU_STATUS_FETCH_TIMEOUT, CHIIHOU_STATUS_KIND, ChiihouStartupCommand, ChiihouStatusError,
@@ -100,3 +101,5 @@ pub use status::{
     parse_chiihou_table_status, startup_command_for_status,
 };
 pub use tags::{build_reply_tags, has_tag_value, root_channel_id};
+
+pub use logging::GameOutput;

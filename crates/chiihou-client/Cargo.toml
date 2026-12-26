@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+client-logging = { path = "../client-logging" }
+time = { version = "0.3", features = ["local-offset"] }
 bot-core = { path = "../bot-core" }
 bot-logic = { path = "../bot-logic" }
 nostr-sdk.workspace = true

@@ -17,6 +17,8 @@ use crate::event::{
     ChiihouIncomingAction, SeenEventIds, classify_incoming_event_with_state,
     process_incoming_event,
 };
+use crate::lifecycle::ChiihouLifecycleNotification;
+use crate::logging::GameOutput;
 use crate::nostr_adapter::{
     ChiihouNostrAdapterError, incoming_event_from_nostr, sign_outgoing_reply,
 };
@@ -226,6 +228,15 @@ pub async fn run_chiihou_client_with_options<A: Agent>(
     options: ChiihouRuntimeOptions,
     agent: &mut A,
 ) -> Result<(), ChiihouRuntimeError> {
+    run_chiihou_client_with_options_and_logging(config, options, agent, None).await
+}
+
+pub async fn run_chiihou_client_with_options_and_logging<A: Agent>(
+    config: &ChiihouNostrConfig,
+    options: ChiihouRuntimeOptions,
+    agent: &mut A,
+    mut output: Option<GameOutput>,
+) -> Result<(), ChiihouRuntimeError> {
     let since = Timestamp::now();
     let client = connect_chiihou_client(config).await?;
     let mut notifications = client.notifications();
@@ -270,6 +281,7 @@ pub async fn run_chiihou_client_with_options<A: Agent>(
         config,
         options,
         agent,
+        output.as_mut(),
     )
     .await
 }
@@ -320,6 +332,7 @@ async fn run_chiihou_request_loop<A, N, P>(
     config: &ChiihouNostrConfig,
     options: ChiihouRuntimeOptions,
     agent: &mut A,
+    mut output: Option<&mut GameOutput>,
 ) -> Result<(), ChiihouRuntimeError>
 where
     A: Agent,
@@ -370,6 +383,11 @@ where
                 }
             }
             Ok(ChiihouIncomingAction::Lifecycle(notification)) => {
+                if matches!(notification, ChiihouLifecycleNotification::GameStart { .. })
+                    && let Some(output) = output.as_mut()
+                {
+                    output.start(event.id);
+                }
                 match controller.apply(&notification) {
                     ChiihouLifecycleEffect::None => {}
                     ChiihouLifecycleEffect::PublishNext => {
@@ -389,7 +407,11 @@ where
                             config.keys().public_key(),
                             options.auto_next,
                         );
-                        tracing::info!("chiihou game ended; waiting for calls");
+                        tracing::info!("chiihou game ended");
+                        if let Some(output) = output.as_mut() {
+                            output.finish();
+                        }
+                        tracing::info!("waiting for calls");
                     }
                 }
             }
@@ -1451,6 +1473,7 @@ nostr:npub1ai000 GET sutehai?"
             &config,
             ChiihouRuntimeOptions::default(),
             &mut agent,
+            None,
         )
         .await
         .unwrap();
@@ -1469,6 +1492,115 @@ nostr:npub1ai000 GET sutehai?"
         assert_eq!(agent.0.len(), 2);
         assert_eq!(agent.0[0].len(), 1);
         assert!(agent.0[1].is_empty());
+    }
+
+    #[tokio::test]
+    async fn match_notifications_open_and_close_separate_logs() {
+        use std::collections::VecDeque;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let base =
+            std::env::temp_dir().join(format!("chiihou-runtime-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let control = client_logging::FileControl::default();
+        let writer = control.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(move || writer.writer()),
+        );
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+        let config = config(ChiihouChannel::Hanchan);
+        let sub = SubscriptionId::new("logging");
+        let players = (1..=4)
+            .map(|n| {
+                format!(
+                    "nostr:{}",
+                    Keys::parse(&format!("{n:064x}"))
+                        .unwrap()
+                        .public_key()
+                        .to_bech32()
+                        .unwrap()
+                )
+            })
+            .collect::<Vec<_>>();
+        let content = format!("NOTIFY gamestart 東 {}", players.join(" "));
+        let first = build_request_event(42, &content, &request_tags(), &server_keys());
+        let second =
+            build_request_event(42, &format!("{content} "), &request_tags(), &server_keys());
+        assert_ne!(first.id, second.id);
+        let scores = players
+            .iter()
+            .map(|p| format!("{p} 25000"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let end = build_request_event(
+            42,
+            &format!("NOTIFY gameend {scores}"),
+            &request_tags(),
+            &server_keys(),
+        );
+        let end2 = build_request_event(
+            42,
+            &format!("NOTIFY gameend {scores} "),
+            &request_tags(),
+            &server_keys(),
+        );
+        let ids = [first.id, second.id];
+        let mut events: VecDeque<_> = [first.clone(), first, end, second, end2]
+            .into_iter()
+            .map(|event| ClientNotification::Event {
+                relay_url: RelayUrl::parse("wss://relay.example.com").unwrap(),
+                subscription_id: sub.clone(),
+                event: Box::new(event),
+            })
+            .collect();
+        let mut index = 0;
+        let mut output =
+            GameOutput::new(base.clone(), control, crate::cli::ChiihouAgentKind::Normal);
+        run_chiihou_request_loop(
+            async || {
+                let event = events.pop_front();
+                if event.is_some() {
+                    tracing::info!(sequence = index, "received test event");
+                    index += 1;
+                }
+                event
+            },
+            async |_| Ok(()),
+            sub,
+            &config,
+            ChiihouRuntimeOptions::default(),
+            &mut PickSecondAgent,
+            Some(&mut output),
+        )
+        .await
+        .unwrap();
+        tracing::info!("outside after");
+        let dirs: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(dirs.len(), 1);
+        let first_log = std::fs::read_to_string(dirs[0].join(format!("{}.log", ids[0]))).unwrap();
+        let second_log = std::fs::read_to_string(dirs[0].join(format!("{}.log", ids[1]))).unwrap();
+        for log in [&first_log, &second_log] {
+            assert_eq!(log.matches("game logging started").count(), 1, "{log}");
+            assert!(log.contains("chiihou game ended"), "{log}");
+            assert!(
+                !log.contains("waiting for calls") && !log.contains("outside after"),
+                "{log}"
+            );
+            assert!(
+                !log.contains("sequence=0") && !log.contains("sequence=3"),
+                "{log}"
+            );
+        }
+        assert!(first_log.contains("sequence=1") && first_log.contains("sequence=2"));
+        assert!(!first_log.contains("sequence=4"));
+        assert!(second_log.contains("sequence=4"));
+        assert!(!second_log.contains("sequence=1"));
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[tokio::test]
@@ -1495,6 +1627,7 @@ nostr:npub1ai000 GET sutehai?"
                 ..ChiihouRuntimeOptions::default()
             },
             &mut PickSecondAgent,
+            None,
         )
         .await
         .unwrap();
