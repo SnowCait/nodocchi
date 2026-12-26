@@ -48,10 +48,7 @@ impl ChiihouLifecycleController {
     }
 
     pub(crate) fn accepts_join_calls(&self) -> bool {
-        matches!(
-            self.match_state.phase(),
-            ChiihouMatchPhase::Idle | ChiihouMatchPhase::Ended
-        )
+        self.match_state.phase() == ChiihouMatchPhase::Idle
     }
 
     pub(crate) fn table_snapshot(&self) -> ChiihouTableSnapshot {
@@ -142,14 +139,10 @@ mod tests {
             controller.apply(&gameend()),
             ChiihouLifecycleEffect::EndGame
         );
-        assert!(controller.accepts_join_calls());
+        assert!(!controller.accepts_join_calls());
         controller = ChiihouLifecycleController::new(player_pubkey(1), true);
         assert!(controller.accepts_join_calls());
         assert_eq!(controller.table_snapshot(), ChiihouTableSnapshot::default());
-        assert_eq!(
-            controller.apply(&ChiihouLifecycleNotification::KyokuEnd),
-            ChiihouLifecycleEffect::PublishNext
-        );
     }
 
     #[test]

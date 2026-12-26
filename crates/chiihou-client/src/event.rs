@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use bot_core::Agent;
-use nostr_sdk::prelude::{FromBech32, PublicKey};
 
 use crate::handler::{
     ChiihouHandlerError, reply_content_for_chiihou_content,
@@ -241,16 +240,11 @@ pub(crate) fn classify_incoming_event_with_state<A: Agent>(
         Some("gamestart") => Some(ChiihouStartupCommand::Gamestart),
         _ => None,
     };
-    let command = command.filter(|_| {
-        words.clone().any(|word| {
-            word.strip_prefix("nostr:")
-                .filter(|npub| npub.starts_with("npub1"))
-                .is_some_and(|npub| PublicKey::from_bech32(npub).is_ok())
-        }) && !words.clone().any(|word| word == "NOTIFY" || word == "GET")
-    });
+    let command = command.filter(|_| !words.clone().any(|word| word == "NOTIFY" || word == "GET"));
     if let Some(command) = command {
         return Ok(
             if is_chiihou_request_kind(event.kind)
+                && event.pubkey != config.ai_pubkey_hex
                 && event_targets_ai(event, &config.ai_pubkey_hex)
                 && event_channel_id(event, &config.channel_ids).is_some()
                 && seen.should_process(&event.id)
@@ -359,24 +353,12 @@ nostr:npub1ai000 GET naku? ron pon chi"
 
     #[test]
     fn join_calls_require_target_kind_root_and_are_deduplicated() {
-        use nostr_sdk::prelude::{Keys, ToBech32};
-        let one = Keys::parse(&format!("{:064x}", 1))
-            .unwrap()
-            .public_key()
-            .to_bech32()
-            .unwrap();
-        let two = Keys::parse(&format!("{:064x}", 2))
-            .unwrap()
-            .public_key()
-            .to_bech32()
-            .unwrap();
         let state = ChiihouTableSnapshot::default();
         for (kind, command, expected) in [
             (42, "join", ChiihouStartupCommand::Join),
             (20000, "gamestart", ChiihouStartupCommand::Gamestart),
         ] {
-            let mut event =
-                valid_event("call", &format!("皆さん nostr:{one} nostr:{two} {command}"));
+            let mut event = valid_event("call", command);
             event.pubkey = "other_pubkey".into();
             event.kind = kind;
             event.tags.push(tag(&["p", "another_bot"]));
@@ -432,12 +414,21 @@ nostr:npub1ai000 GET naku? ron pon chi"
                 );
             }
         }
-        for content in [
-            format!("nostr:{one} NOTIFY gamestart"),
-            format!("nostr:{one} NOTIFY join"),
-            format!("nostr:{one} GET join"),
-        ] {
-            let mut event = valid_event("notice", &content);
+        let mut own = valid_event("own", "join");
+        own.pubkey = "ai_pubkey".into();
+        assert_eq!(
+            classify_incoming_event_with_state(
+                &own,
+                &config(),
+                &mut SeenEventIds::new(),
+                &state,
+                &mut PickSecondAgent
+            )
+            .unwrap(),
+            ChiihouIncomingAction::Ignore
+        );
+        for content in ["NOTIFY gamestart", "NOTIFY join", "GET join"] {
+            let mut event = valid_event("notice", content);
             event.pubkey = "other_pubkey".into();
             assert_eq!(
                 classify_incoming_event_with_state(
