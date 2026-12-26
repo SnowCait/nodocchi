@@ -344,7 +344,7 @@ where
                 if let MjaiEvent::StartGame { game_uuid, .. } = &event
                     && let Some(output) = output.as_mut()
                 {
-                    output.start(game_uuid.as_ref().and_then(|value| value.as_str()));
+                    output.start(game_uuid.as_deref());
                 }
                 capture_server_event(
                     output.as_mut().and_then(|output| output.capture()),
@@ -1888,7 +1888,7 @@ mod tests {
             let payload = Utf8Bytes::from(serde_json::to_string(response).unwrap());
             let message = Message::Text(payload.clone());
 
-            let (mut capture, guard) = capture::init(Some(&path)).unwrap().unwrap();
+            let (mut capture, guard) = capture::init(&path).unwrap();
             capture_client_action(Some(&mut capture), &payload);
             drop(capture);
             drop(guard);
@@ -1912,7 +1912,7 @@ mod tests {
             let _ = std::fs::remove_file(&path);
             let text = request_action_text(300, &captured_observation());
 
-            let (mut capture, guard) = capture::init(Some(&path)).unwrap().unwrap();
+            let (mut capture, guard) = capture::init(&path).unwrap();
             capture_server_event(Some(&mut capture), &text);
             let with_capture = response_for(&text);
             drop(capture);
@@ -1997,7 +1997,7 @@ mod tests {
             let response = response_for(&text).unwrap();
             let payload = Utf8Bytes::from(serde_json::to_string(&response).unwrap());
 
-            let (mut capture, guard) = capture::init(Some(&path)).unwrap().unwrap();
+            let (mut capture, guard) = capture::init(&path).unwrap();
             capture_server_event(Some(&mut capture), &text);
             capture_client_action(Some(&mut capture), &payload);
             capture_server_event(

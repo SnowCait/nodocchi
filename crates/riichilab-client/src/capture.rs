@@ -66,16 +66,12 @@ impl CaptureDirection {
     }
 }
 
-pub fn init(path: Option<&Path>) -> Result<Option<(SessionCapture, WorkerGuard)>, CaptureError> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-
+pub fn init(path: &Path) -> Result<(SessionCapture, WorkerGuard), CaptureError> {
     let (writer, guard) = NonBlockingBuilder::default()
         .lossy(true)
         .thread_name(CAPTURE_THREAD_NAME)
         .finish(FailClosed::new(open_capture_file(path)?, path, "capture"));
-    Ok(Some((SessionCapture::new(writer), guard)))
+    Ok((SessionCapture::new(writer), guard))
 }
 
 fn open_capture_file(path: &Path) -> Result<File, CaptureError> {
@@ -320,7 +316,7 @@ mod tests {
     }
 
     fn write_session(path: &Path, records: &[(CaptureDirection, String)]) -> String {
-        let (mut capture, guard) = init(Some(path)).unwrap().unwrap();
+        let (mut capture, guard) = init(path).unwrap();
         for (direction, text) in records {
             match direction {
                 CaptureDirection::Server => capture.write_server_event(text),
@@ -341,16 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn init_without_path_does_not_touch_the_filesystem() {
-        let path = temp_capture_path("disabled");
-        let _ = std::fs::remove_file(&path);
-
-        assert!(init(None).unwrap().is_none());
-
-        assert!(!path.exists());
-    }
-
-    #[test]
     fn capture_helpers_without_capture_write_nothing() {
         capture_server_event(None, &request_action_text(1, "AAA"));
         capture_client_action(None, r#"{"type":"none","request_id":1}"#);
@@ -359,7 +345,7 @@ mod tests {
     #[test]
     fn init_fails_for_missing_directory() {
         let path = temp_capture_path("missing-dir").join("nested.jsonl");
-        let error = init(Some(&path)).unwrap_err();
+        let error = init(&path).unwrap_err();
         let CaptureError::OpenCaptureFile {
             path: reported_path,
             ..
@@ -504,7 +490,7 @@ mod tests {
             r#"{"type":"validation_result","passed":true}"#,
         ];
 
-        let (mut capture, guard) = init(Some(&path)).unwrap().unwrap();
+        let (mut capture, guard) = init(&path).unwrap();
         for text in texts {
             assert!(parse_server_event(text).unwrap().is_some(), "{text}");
             capture_server_event(Some(&mut capture), text);

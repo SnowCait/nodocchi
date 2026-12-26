@@ -26,6 +26,7 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
         ),
         ("failed-save", ClientExitCondition::EndGame, true, false),
         ("disconnect", ClientExitCondition::EndGame, false, true),
+        ("missing-uuid", ClientExitCondition::EndGame, false, false),
     ] {
         let dir = base.join(mode);
         if blocked {
@@ -39,7 +40,11 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
             let mut socket = accept_async(socket).await.unwrap();
             for text in [
                 r#"{"type":"start_kyoku"}"#.to_string(),
-                format!(r#"{{"type":"start_game","id":0,"game_uuid":"{GAME}"}}"#),
+                if mode == "missing-uuid" {
+                    r#"{"type":"start_game","id":0}"#.to_string()
+                } else {
+                    format!(r#"{{"type":"start_game","id":0,"game_uuid":"{GAME}"}}"#)
+                },
             ] {
                 socket.send(Message::Text(text.into())).await.unwrap();
             }
@@ -81,7 +86,9 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
         }
         server.await.unwrap();
         tracing::info!("outside game after");
-        if !blocked {
+        if mode == "missing-uuid" {
+            assert!(!dir.exists());
+        } else if !blocked {
             let days: Vec<_> = std::fs::read_dir(&dir)
                 .unwrap()
                 .map(|entry| entry.unwrap().path())

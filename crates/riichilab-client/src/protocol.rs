@@ -186,7 +186,7 @@ pub enum MjaiEvent {
     StartGame {
         id: u8,
         #[serde(default)]
-        game_uuid: Option<serde_json::Value>,
+        game_uuid: Option<String>,
     },
 
     #[serde(rename = "start_kyoku")]
@@ -670,12 +670,8 @@ mod tests {
             event,
             MjaiEvent::StartGame {
                 id: 2,
-                game_uuid: Some(serde_json::json!("3f2a9c1e-5b7d-4e8a-9c16-0d2f4a6b8c1e")),
+                game_uuid: Some("3f2a9c1e-5b7d-4e8a-9c16-0d2f4a6b8c1e".to_string()),
             }
-        );
-        assert!(
-            serde_json::from_str::<MjaiEvent>(r#"{"type":"start_game","id":2,"game_uuid":42}"#)
-                .is_ok()
         );
     }
 

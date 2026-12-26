@@ -66,9 +66,9 @@ impl GameOutput {
         self.log_guard = Some(self.logging.start(&log_path));
         if self.capture_enabled {
             let path = directory.join(format!("{game_uuid}-capture.jsonl"));
-            match capture::init(Some(&path)) {
+            match capture::init(&path) {
                 Ok(capture) => {
-                    self.capture = capture;
+                    self.capture = Some(capture);
                     info!(capture_file = %path.display(), "capturing the session to JSONL");
                 }
                 Err(error) => eprintln!("WARN capture output disabled: {error}"),
