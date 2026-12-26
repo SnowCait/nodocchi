@@ -3,7 +3,7 @@
 `riichilab-client` で RiichiLab に接続します。
 
 ```text
-usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-file <PATH>] [--capture-file <PATH>]
+usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-dir <PATH>] [--capture]
 ```
 
 ## 接続モード
@@ -52,20 +52,20 @@ cargo run -p riichilab-client --bin riichilab-client -- \
 starting riichilab-client version=0.1.0 git_revision=896a6ef94a00b45f4e14af6064f42439af150559
 ```
 
-`RUST_LOG` を指定せずに起動した場合、console は従来どおり `info` だけを表示します。`--log-file <PATH>` を指定すると、console を静かに保ったまま file 側へ判断調査用 preset を自動適用します。
+`RUST_LOG` を指定せずに起動した場合、console は従来どおり `info` だけを表示します。`--log-dir <PATH>` を指定すると、console を静かに保ったまま file 側へ判断調査用 preset を自動適用します。
 
 | 出力先 | `RUST_LOG` 未指定時の filter |
 | --- | --- |
 | console | 全体 `info` |
 | log file | 全体 `info`、agent decision `debug`、push/pull `debug`、通常打牌候補比較 `trace`、防御候補比較 `trace` |
 
-通常の実戦調査では、次のように `--log-file` を指定するだけで後から判断根拠を確認できます。
+通常の実戦調査では、次のように `--log-dir` を指定するだけで後から判断根拠を確認できます。
 
 ```bash
 cargo run -p riichilab-client --bin riichilab-client -- \
   ranked \
   --agent nodocchi \
-  --log-file logs/ranked.log
+  --log-dir logs
 ```
 
 investigation preset の target は既存 instrumentation の `bot_core::agent_decision=debug`、`bot_core::push_pull=debug`、`bot_core::discard_selection=trace`、`bot_core::defense=trace` です。`bot_core` 全体の trace は有効にしません。
@@ -79,16 +79,23 @@ RUST_LOG=bot_core::push_pull=trace \
 cargo run -p riichilab-client --bin riichilab-client -- \
   ranked \
   --agent nodocchi \
-  --log-file logs/ranked.log
+  --log-dir logs
 ```
 
-file は既存どおり追記で、ANSI escape sequence を含みません。directory は自動生成しないため、file を開けない場合は起動時 error になります。
+指定された directory の下に、`start_game` を受け取った時点のローカル日付と、RiichiLab が発行する `game_uuid` を使って保存します。日付 directory は自動生成され、対局中に日付が変わっても保存先は変わりません。通常 log は追記され、ANSI escape sequence を含みません。対局開始前の log は console のみです。`--log-dir` 未指定時は file を作成しません。
 
-`--log-file logs/ranked.log` を指定した場合、同じ directory の `logs/ranked-slow.log` は slow request が初めて発生した時点で生成します。slow request が1件も発生しなかった起動では作成しません。この file には `slow request_action response` だけを記録し、investigation file filter や `RUST_LOG` には依存しません。正常終了までに slow request が1件以上あった場合は、件数と slow log の path を console へ WARN で1回通知します。slow log の生成は最初の slow request 時に行うため、開けなかった場合は起動時 error にはならず、console へ WARN を1回出力して slow log への記録だけを止めます。
+```text
+logs/YYYYMMDD/{game_uuid}.log
+logs/YYYYMMDD/{game_uuid}-slow.log
+logs/YYYYMMDD/{game_uuid}-capture.jsonl
+```
 
+slow log は slow request が初めて発生した時点で作成し、slow request がなければ作成しません。`slow request_action response` のみを記録し、investigation file filter や `RUST_LOG` に依存しません。正常終了までに slow request があった場合、検出件数と保存先の path を console へ WARN で通知します。件数は保存の成功を意味しません。
+
+日付 directory の作成や各 file の作成・書き込みに失敗しても対局は続行します。console に警告し、その対局中は失敗した出力への再試行を行いません。他の出力は続行します。`game_uuid` が欠落・不正な場合やローカル日付を取得できない場合も、警告して対局を続行します。
 ### 送受信 action の照合
 
-送信 action と server が適用した結果は、`RUST_LOG` を指定せず `--log-file` だけで照合できます。
+送信 action と server が適用した結果は、`RUST_LOG` を指定せず `--log-dir` だけで照合できます。
 
 | log | 内容 |
 | --- | --- |
@@ -106,15 +113,15 @@ meld applied actor=1 target=0 pai="7p" consumed=["5p", "6p"]
 
 ## Session capture
 
-`--capture-file <PATH>` を指定すると、1対局の protocol payload を JSONL で保存します。server から受信したイベントと、nodocchi が WebSocket へ送信した action の双方向を、client が観測した時系列順に記録します。保存した record は [`bot-scenario`](bot-scenario.md#riichilab-capture-の再生) で再生できます。
+`--log-dir <PATH> --capture` を指定すると、1対局の protocol payload を JSONL で保存します。server から受信したイベントと、nodocchi が WebSocket へ送信した action の双方向を、client が観測した時系列順に記録します。保存した record は [`bot-scenario`](bot-scenario.md#riichilab-capture-の再生) で再生できます。
 
 ```bash
 RIICHILAB_BOT_TOKEN=... \
 cargo run -p riichilab-client --bin riichilab-client -- \
   ranked \
   --agent nodocchi \
-  --log-file logs/ranked.log \
-  --capture-file logs/ranked-capture.jsonl
+  --log-dir logs \
+  --capture
 ```
 
 validation でも同じ option を使用できます。
@@ -124,18 +131,18 @@ RIICHILAB_BOT_TOKEN=... \
 cargo run -p riichilab-client --bin riichilab-client -- \
   validate \
   --agent nodocchi \
-  --capture-file logs/validate-capture.jsonl
+  --log-dir logs --capture
 ```
 
 | 項目 | 内容 |
 | --- | --- |
 | 形式 | JSONL。1行1 record の direction envelope |
-| 単位 | client 1起動 = 1対局 = capture file 1つ |
+| 単位 | 対局ごとに `start_game` の `game_uuid` を使った capture file 1つ |
 | 保存対象 (server) | `MjaiEvent` が扱う受信イベントすべて。`start_game`、`start_kyoku`、`tsumo`、`dahai`、`chi`、`pon`、`daiminkan`、`ankan`、`kakan`、`reach`、`hora`、`ryukyoku`、`end_kyoku`、`request_action`、`action_ack`、`end_game`、`validation_result` |
 | 保存対象 (client) | WebSocket へ送信した action payload |
 | 保存内容 | 受信 / 送信した protocol payload そのもの |
 | 順序 | client が観測した event / action の時系列順。`request_id` で並べ替えない |
-| file | `--log-file` とは別 file。大きな base64 observation を通常 log に混ぜない |
+| file | `--log-dir` 配下の `{game_uuid}-capture.jsonl`。大きな base64 observation を通常 log に混ぜない |
 | 未指定時 | envelope 構築、clone、file I/O を含む capture 処理を行わない |
 
 ### record envelope
@@ -158,26 +165,18 @@ client record は通常 log の `action sent` の `response=` と同じ、送信
 
 ### session semantics
 
-capture file は client 1起動、つまり ranked 1対局または validation 1対局の単位です。起動時に既存 file を追記せず、新しい session として truncate します。`request_id` は対局内では一意でも対局を跨いだ一意性は保証されないため、1 file に複数対局を混ぜません。
-
-複数対局を残す場合は対局ごとに別 path を指定します。
-
-```bash
-cargo run -p riichilab-client --bin riichilab-client -- \
-  ranked --agent nodocchi \
-  --capture-file "logs/ranked-capture-$(date +%Y%m%d-%H%M%S).jsonl"
-```
+capture file は `start_game` の受信時に作成し、同じ `start_game` から ranked は `end_game`、validation は `validation_result` までを記録します。既存 file がある場合は truncate し、別の対局の record を混ぜません。`--capture` には `--log-dir` が必要です。
 
 対局ごとに分けた capture file は、まとめて [production latency 計測](bot-scenario.md#riichilab-capture-の-production-latency-計測) の入力にできます。
 
 1対局中の record は順次追記されます。JSONL なので途中終了時も書き込み済み record を利用でき、`jq` などで絞り込めます。
 
 ```bash
-jq -c 'select(.direction == "server" and .event.type == "request_action" and .event.request_id == 425)' logs/ranked-capture.jsonl
-jq -c 'select(.direction == "client")' logs/ranked-capture.jsonl
+jq -c 'select(.direction == "server" and .event.type == "request_action" and .event.request_id == 425)' logs/YYYYMMDD/{game_uuid}-capture.jsonl
+jq -c 'select(.direction == "client")' logs/YYYYMMDD/{game_uuid}-capture.jsonl
 ```
 
-書き込みは通常 log と同じ non-blocking writer を使い、request deadline より capture I/O を優先しません。buffer overflow 時は応答を遅らせる代わりに record を落とし、件数を warning log に出します。capture file を開けない場合は起動時 error です。
+書き込みは通常 log と同じ non-blocking writer を使い、request deadline より capture I/O を優先しません。buffer overflow 時は応答を遅らせる代わりに record を落とし、件数を warning log に出します。capture file を作成・書き込みできない場合は警告し、その対局中の capture だけを停止します。
 
 ### 局の時系列を追う
 

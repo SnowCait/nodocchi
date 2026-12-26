@@ -12,9 +12,8 @@ fn init_creates_the_slow_log_on_the_first_slow_request() {
     let slow_path = logging::slow_log_path(&path);
     let _ = std::fs::remove_file(&slow_path);
 
-    let guard = logging::init(Some(&path))
-        .expect("log file should be opened")
-        .expect("worker guard should be returned");
+    let control = logging::init(true);
+    let guard = control.start(&path);
     tracing::info!(request_id = 7, "action sent");
     assert!(
         !slow_path.exists(),

@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
 use tracing::{debug, error, info, warn};
 
-use crate::capture::{SessionCapture, capture_client_action, capture_server_event};
+use crate::capture::{capture_client_action, capture_server_event};
 use crate::config::ClientConfig;
 use crate::convert::{
     checked_legal_action_to_mjai_action, fallback_mjai_action_from_possible_actions,
@@ -305,7 +305,7 @@ pub async fn run_riichilab_client<A, P>(
     agent: &mut A,
     policy: P,
     exit_condition: ClientExitCondition,
-    mut capture: Option<SessionCapture>,
+    mut output: Option<crate::session::GameOutput>,
 ) -> Result<(), ClientError>
 where
     A: Agent,
@@ -341,10 +341,18 @@ where
                     }
                 };
                 let finish = should_finish_after_event(exit_condition, &event);
-                capture_server_event(capture.as_mut(), text.as_str());
+                if let MjaiEvent::StartGame { game_uuid, .. } = &event
+                    && let Some(output) = output.as_mut()
+                {
+                    output.start(game_uuid.as_deref());
+                }
+                capture_server_event(
+                    output.as_mut().and_then(|output| output.capture()),
+                    text.as_str(),
+                );
                 state.on_event(&event);
                 match event {
-                    MjaiEvent::StartGame { id } => {
+                    MjaiEvent::StartGame { id, .. } => {
                         info!(actor = id, "start_game");
                     }
                     MjaiEvent::StartKyoku {
@@ -486,7 +494,10 @@ where
                         let send_ms = send_start.elapsed().as_millis() as u64;
 
                         log_action_sent(&response, request_id, &payload);
-                        capture_client_action(capture.as_mut(), &payload);
+                        capture_client_action(
+                            output.as_mut().and_then(|output| output.capture()),
+                            &payload,
+                        );
 
                         let total_ms = request_start.elapsed().as_millis() as u64;
 
@@ -659,6 +670,9 @@ where
     }
 
     info!("client finished");
+    if let Some(output) = &output {
+        output.finish();
+    }
     Ok(())
 }
 
@@ -1874,7 +1888,7 @@ mod tests {
             let payload = Utf8Bytes::from(serde_json::to_string(response).unwrap());
             let message = Message::Text(payload.clone());
 
-            let (mut capture, guard) = capture::init(Some(&path)).unwrap().unwrap();
+            let (mut capture, guard) = capture::init(&path).unwrap();
             capture_client_action(Some(&mut capture), &payload);
             drop(capture);
             drop(guard);
@@ -1898,7 +1912,7 @@ mod tests {
             let _ = std::fs::remove_file(&path);
             let text = request_action_text(300, &captured_observation());
 
-            let (mut capture, guard) = capture::init(Some(&path)).unwrap().unwrap();
+            let (mut capture, guard) = capture::init(&path).unwrap();
             capture_server_event(Some(&mut capture), &text);
             let with_capture = response_for(&text);
             drop(capture);
@@ -1983,7 +1997,7 @@ mod tests {
             let response = response_for(&text).unwrap();
             let payload = Utf8Bytes::from(serde_json::to_string(&response).unwrap());
 
-            let (mut capture, guard) = capture::init(Some(&path)).unwrap().unwrap();
+            let (mut capture, guard) = capture::init(&path).unwrap();
             capture_server_event(Some(&mut capture), &text);
             capture_client_action(Some(&mut capture), &payload);
             capture_server_event(

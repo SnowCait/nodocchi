@@ -1,14 +1,15 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tracing::{Metadata, Subscriber};
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_subscriber::filter::{FilterFn, filter_fn};
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::layer::SubscriberExt;
+#[cfg(test)]
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, fmt};
@@ -31,17 +32,23 @@ pub enum LoggingError {
     },
 }
 
-pub struct LoggingGuard {
-    _file_guard: WorkerGuard,
-    _slow_file_guard: WorkerGuard,
+#[derive(Clone, Default)]
+pub struct LoggingControl {
+    normal: Arc<Mutex<Option<NonBlocking>>>,
+    slow: Arc<Mutex<Option<NonBlocking>>>,
     slow_request_count: Arc<AtomicUsize>,
+}
+
+pub struct LoggingGuard {
+    control: LoggingControl,
+    _file_guard: Option<WorkerGuard>,
+    _slow_file_guard: WorkerGuard,
     slow_log_path: PathBuf,
 }
 
 impl LoggingGuard {
-    /// 正常終了後に呼び、slow request があった起動だけ console へ1回通知する。
-    pub fn warn_if_slow_requests_recorded(&self) {
-        let count = self.slow_request_count.load(Ordering::Relaxed);
+    pub fn warn_if_slow_requests_detected(&self) {
+        let count = self.control.slow_request_count.load(Ordering::Relaxed);
         let _ = write_slow_request_completion_warning(
             &mut io::stderr().lock(),
             count,
@@ -50,45 +57,145 @@ impl LoggingGuard {
     }
 }
 
-pub fn init(log_file: Option<&Path>) -> Result<Option<LoggingGuard>, LoggingError> {
+impl Drop for LoggingGuard {
+    fn drop(&mut self) {
+        *self.control.normal.lock().unwrap() = None;
+        *self.control.slow.lock().unwrap() = None;
+    }
+}
+
+impl LoggingControl {
+    pub fn start(&self, path: &Path) -> LoggingGuard {
+        self.slow_request_count.store(0, Ordering::Relaxed);
+        let file_guard = match open_log_file(path) {
+            Ok(file) => {
+                let (writer, guard) =
+                    tracing_appender::non_blocking(FailClosed::new(file, path, "log"));
+                *self.normal.lock().unwrap() = Some(writer);
+                Some(guard)
+            }
+            Err(error) => {
+                eprintln!("WARN log output disabled: {error}");
+                None
+            }
+        };
+        let slow_log_path = slow_log_path(path);
+        let (writer, slow_file_guard) =
+            tracing_appender::non_blocking(LazySlowLogFile::new(slow_log_path.clone()));
+        *self.slow.lock().unwrap() = Some(writer);
+        LoggingGuard {
+            control: self.clone(),
+            _file_guard: file_guard,
+            _slow_file_guard: slow_file_guard,
+            slow_log_path,
+        }
+    }
+}
+
+struct RoutedWriter(Option<NonBlocking>);
+impl Write for RoutedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &mut self.0 {
+            Some(writer) => writer.write(buf),
+            None => Ok(buf.len()),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match &mut self.0 {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+pub fn init(has_log_dir: bool) -> LoggingControl {
     let rust_log = std::env::var("RUST_LOG").ok();
-    let policy = resolve_filter_policy(rust_log.as_deref(), log_file.is_some());
+    let policy = resolve_filter_policy(rust_log.as_deref(), has_log_dir);
+    let control = LoggingControl::default();
     let subscriber = tracing_subscriber::registry().with(
         fmt::layer()
             .with_filter(env_filter(&policy.console))
             .with_filter(regular_log_filter()),
     );
-
-    let Some(path) = log_file else {
+    if has_log_dir {
+        let normal = Arc::clone(&control.normal);
+        let slow = Arc::clone(&control.slow);
+        subscriber
+            .with(
+                fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || RoutedWriter(normal.lock().unwrap().clone()))
+                    .with_filter(env_filter(
+                        policy.file.as_deref().expect("file filter should exist"),
+                    ))
+                    .with_filter(regular_log_filter()),
+            )
+            .with(
+                fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || RoutedWriter(slow.lock().unwrap().clone()))
+                    .with_filter(slow_request_filter()),
+            )
+            .with(
+                SlowRequestCounter::new(Arc::clone(&control.slow_request_count))
+                    .with_filter(slow_request_filter()),
+            )
+            .init();
+    } else {
         subscriber.init();
-        return Ok(None);
-    };
+    }
+    control
+}
 
-    let (writer, file_guard) = tracing_appender::non_blocking(open_log_file(path)?);
-    let slow_log_path = slow_log_path(path);
-    let (slow_writer, slow_file_guard) =
-        tracing_appender::non_blocking(LazySlowLogFile::new(slow_log_path.clone()));
-    let slow_request_count = Arc::new(AtomicUsize::new(0));
-    subscriber
-        .with(
-            file_layer(writer)
-                .with_filter(env_filter(
-                    policy.file.as_deref().expect("file filter should exist"),
-                ))
-                .with_filter(regular_log_filter()),
-        )
-        .with(file_layer(slow_writer).with_filter(slow_request_filter()))
-        .with(
-            SlowRequestCounter::new(Arc::clone(&slow_request_count))
-                .with_filter(slow_request_filter()),
-        )
-        .init();
-    Ok(Some(LoggingGuard {
-        _file_guard: file_guard,
-        _slow_file_guard: slow_file_guard,
-        slow_request_count,
-        slow_log_path,
-    }))
+pub(crate) struct FailClosed<W> {
+    writer: Option<W>,
+    path: PathBuf,
+    label: &'static str,
+}
+
+impl<W> FailClosed<W> {
+    pub(crate) fn new(writer: W, path: &Path, label: &'static str) -> Self {
+        Self {
+            writer: Some(writer),
+            path: path.to_path_buf(),
+            label,
+        }
+    }
+}
+
+impl<W: Write> Write for FailClosed<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Ok(buf.len());
+        };
+        match writer.write(buf) {
+            Ok(size) => Ok(size),
+            Err(error) => {
+                eprintln!(
+                    "WARN {} output disabled for {}: {}",
+                    self.label,
+                    self.path.display(),
+                    error
+                );
+                self.writer = None;
+                Ok(buf.len())
+            }
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(writer) = self.writer.as_mut()
+            && let Err(error) = writer.flush()
+        {
+            eprintln!(
+                "WARN {} output disabled for {}: {}",
+                self.label,
+                self.path.display(),
+                error
+            );
+            self.writer = None;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +255,7 @@ where
 
 enum LazySlowLogFile {
     Unopened(PathBuf),
-    Opened(File),
+    Opened(FailClosed<File>),
     Failed,
 }
 
@@ -157,10 +264,10 @@ impl LazySlowLogFile {
         Self::Unopened(path)
     }
 
-    fn opened(&mut self, reporter: &mut impl Write) -> Option<&mut File> {
+    fn opened(&mut self, reporter: &mut impl Write) -> Option<&mut FailClosed<File>> {
         if let Self::Unopened(path) = self {
             *self = match open_log_file(path) {
-                Ok(file) => Self::Opened(file),
+                Ok(file) => Self::Opened(FailClosed::new(file, path, "slow log")),
                 Err(error) => {
                     let _ = write_slow_log_open_failure_warning(reporter, &error);
                     Self::Failed
@@ -205,7 +312,7 @@ fn write_slow_request_completion_warning(
     if count > 0 {
         writeln!(
             writer,
-            "WARN {count} slow request_action responses recorded: {}",
+            "WARN {count} slow request_action responses detected: {}",
             path.display()
         )?;
     }
@@ -223,6 +330,7 @@ fn open_log_file(path: &Path) -> Result<File, LoggingError> {
         })
 }
 
+#[cfg(test)]
 fn file_layer<S>(writer: NonBlocking) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -238,7 +346,7 @@ pub(crate) fn temp_log_path(name: &str) -> PathBuf {
     ))
 }
 
-/// `--log-file` の investigation preset をそのまま適用した file layer で `f` の出力を取得する。
+/// `--log-dir` の investigation preset をそのまま適用した file layer で `f` の出力を取得する。
 #[cfg(test)]
 pub(crate) fn capture_investigation_log(name: &str, f: impl FnOnce()) -> String {
     let path = temp_log_path(name);
@@ -258,6 +366,32 @@ pub(crate) fn capture_investigation_log(name: &str, f: impl FnOnce()) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_writes_disable_only_that_writer() {
+        struct BrokenWriter(Arc<AtomicUsize>);
+        impl Write for BrokenWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(io::Error::other("disk error"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mut failed = FailClosed::new(
+            BrokenWriter(Arc::clone(&attempts)),
+            Path::new("failed"),
+            "test",
+        );
+        let mut healthy = FailClosed::new(Vec::new(), Path::new("healthy"), "test");
+        failed.write_all(b"first").unwrap();
+        failed.write_all(b"second").unwrap();
+        healthy.write_all(b"continues").unwrap();
+        assert_eq!(attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(healthy.writer.unwrap(), b"continues");
+    }
 
     #[test]
     fn no_file_without_rust_log_uses_info_console_only() {
@@ -539,7 +673,7 @@ mod tests {
 
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "WARN 2 slow request_action responses recorded: logs/ranked-slow.log\n"
+            "WARN 2 slow request_action responses detected: logs/ranked-slow.log\n"
         );
     }
 

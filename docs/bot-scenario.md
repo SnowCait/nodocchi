@@ -1124,7 +1124,7 @@ value と、Call 後の1向聴 value・比較結果・最良打牌を `Call` sec
 
 ## RiichiLab capture の再生
 
-[`riichilab-client --capture-file`](riichilab.md#session-capture) で保存した [session capture](riichilab.md#record-envelope) の `request_action` を1件再生できます。
+[`riichilab-client --log-dir <PATH> --capture`](riichilab.md#session-capture) で保存した [session capture](riichilab.md#record-envelope) の `request_action` を1件再生できます。
 
 ```bash
 cargo run -p bot-scenario -- \

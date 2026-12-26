@@ -6,6 +6,7 @@ pub mod convert;
 pub mod logging;
 pub mod observation;
 pub mod protocol;
+pub mod session;
 pub mod state;
 pub mod tls;
 pub mod validation_policy;

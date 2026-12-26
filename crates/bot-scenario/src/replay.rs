@@ -746,7 +746,7 @@ mod tests {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("capture.jsonl");
 
-        let (mut capture, guard) = capture::init(Some(&path)).unwrap().unwrap();
+        let (mut capture, guard) = capture::init(&path).unwrap();
         for request_id in [431, 432, 433] {
             capture.write_server_event(&request_action_event(request_id, &observation));
         }
