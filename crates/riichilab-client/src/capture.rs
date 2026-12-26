@@ -89,14 +89,14 @@ fn open_capture_file(path: &Path) -> Result<File, CaptureError> {
 /// client 1起動 = 1対局の双方向 session capture writer。
 #[derive(Debug)]
 pub struct SessionCapture {
-    writer: Option<NonBlocking>,
+    writer: NonBlocking,
     line: String,
 }
 
 impl SessionCapture {
     fn new(writer: NonBlocking) -> Self {
         Self {
-            writer: Some(writer),
+            writer,
             line: String::new(),
         }
     }
@@ -110,9 +110,6 @@ impl SessionCapture {
     }
 
     fn write_record(&mut self, direction: CaptureDirection, raw_text: &str) {
-        let Some(writer) = self.writer.as_mut() else {
-            return;
-        };
         let Some(event) = jsonl_event(raw_text) else {
             warn!(
                 direction = direction.as_str(),
@@ -125,14 +122,10 @@ impl SessionCapture {
         push_record(&mut self.line, direction, &event);
         self.line.push('\n');
 
-        let dropped_before = writer.error_counter().dropped_lines();
-        if let Err(error) = writer.write_all(self.line.as_bytes()) {
-            eprintln!("WARN capture output disabled: {error}");
-            self.writer = None;
-            return;
-        }
+        let dropped_before = self.writer.error_counter().dropped_lines();
+        let _ = self.writer.write_all(self.line.as_bytes());
 
-        let dropped = writer.error_counter().dropped_lines();
+        let dropped = self.writer.error_counter().dropped_lines();
         if dropped > dropped_before {
             warn!(dropped, "capture record dropped by the non-blocking writer");
         }
