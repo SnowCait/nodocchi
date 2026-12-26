@@ -6,7 +6,7 @@ use nostr_sdk::prelude::{FromBech32, PublicKey};
 use crate::config::{CHIIHOU_SERVER_NPUB, ChiihouChannel, ChiihouConfigError, ChiihouNostrConfig};
 use crate::secret::{ChiihouSecretError, validate_chiihou_nsec};
 
-pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-next] [--response-delay-ms <MILLISECONDS>]";
+pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-join] [--auto-next] [--response-delay-ms <MILLISECONDS>]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChiihouAgentKind {
@@ -52,6 +52,7 @@ pub struct ChiihouCliArgs {
     pub relays: Vec<String>,
     pub channel: ChiihouChannel,
     pub agent: ChiihouAgentKind,
+    pub auto_join: bool,
     pub auto_next: bool,
     pub response_delay_ms: u64,
 }
@@ -66,6 +67,7 @@ impl ChiihouCliArgs {
         let mut relays = Vec::new();
         let mut channel = None;
         let mut agent = None;
+        let mut auto_join = false;
         let mut auto_next = false;
         let mut response_delay_ms = None;
 
@@ -106,6 +108,12 @@ impl ChiihouCliArgs {
                             .map_err(|_| ChiihouCliError::UnknownAgent(value))?,
                     );
                 }
+                "--auto-join" => {
+                    if auto_join {
+                        return Err(ChiihouCliError::DuplicateOption("--auto-join"));
+                    }
+                    auto_join = true;
+                }
                 "--auto-next" => {
                     if auto_next {
                         return Err(ChiihouCliError::DuplicateOption("--auto-next"));
@@ -134,6 +142,7 @@ impl ChiihouCliArgs {
             relays,
             channel: channel.ok_or(ChiihouCliError::ChannelRequired)?,
             agent: agent.unwrap_or_default(),
+            auto_join,
             auto_next,
             response_delay_ms: response_delay_ms.unwrap_or(0),
         })
@@ -286,6 +295,20 @@ mod tests {
         assert_eq!(args.channel, ChiihouChannel::Hanchan);
         assert_eq!(args.agent, ChiihouAgentKind::Normal);
         assert!(!args.auto_next);
+    }
+
+    #[test]
+    fn auto_join_is_optional_and_cannot_be_repeated() {
+        assert!(!parse(&["--channel", "hanchan"]).unwrap().auto_join);
+        assert!(
+            parse(&["--auto-join", "--channel", "hanchan"])
+                .unwrap()
+                .auto_join
+        );
+        assert_eq!(
+            parse(&["--channel", "hanchan", "--auto-join", "--auto-join"]),
+            Err(ChiihouCliError::DuplicateOption("--auto-join"))
+        );
     }
 
     #[test]
@@ -884,6 +907,7 @@ mod tests {
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
             agent: ChiihouAgentKind::Normal,
+            auto_join: false,
             auto_next: false,
             response_delay_ms: 0,
         };
@@ -903,6 +927,7 @@ mod tests {
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
             agent: ChiihouAgentKind::Normal,
+            auto_join: false,
             auto_next: false,
             response_delay_ms: 0,
         };
@@ -917,6 +942,7 @@ mod tests {
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
             agent: ChiihouAgentKind::Normal,
+            auto_join: false,
             auto_next: false,
             response_delay_ms: 0,
         };
@@ -931,6 +957,7 @@ mod tests {
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
             agent: ChiihouAgentKind::Normal,
+            auto_join: false,
             auto_next: false,
             response_delay_ms: 0,
         };
@@ -954,6 +981,7 @@ mod tests {
             channel: ChiihouChannel::Hanchan,
             relays: vec![],
             agent: ChiihouAgentKind::Normal,
+            auto_join: false,
             auto_next: false,
             response_delay_ms: 0,
         };

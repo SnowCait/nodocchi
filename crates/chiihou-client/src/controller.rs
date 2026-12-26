@@ -1,7 +1,9 @@
 use nostr_sdk::prelude::PublicKey;
 
 use crate::lifecycle::ChiihouLifecycleNotification;
-use crate::match_state::{ChiihouMatchState, ChiihouTableSnapshot, ChiihouTableStateError};
+use crate::match_state::{
+    ChiihouMatchPhase, ChiihouMatchState, ChiihouTableSnapshot, ChiihouTableStateError,
+};
 use crate::table_notification::ChiihouTableNotification;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,13 @@ impl ChiihouLifecycleController {
         }
     }
 
+    pub(crate) fn accepts_join_calls(&self) -> bool {
+        matches!(
+            self.match_state.phase(),
+            ChiihouMatchPhase::Idle | ChiihouMatchPhase::Ended
+        )
+    }
+
     pub(crate) fn table_snapshot(&self) -> ChiihouTableSnapshot {
         self.match_state.table_snapshot(&self.ai_pubkey)
     }
@@ -70,7 +79,6 @@ impl ChiihouLifecycleController {
 mod tests {
     use super::*;
     use crate::lifecycle::{ChiihouPlayerScore, ChiihouWind};
-    use crate::match_state::ChiihouMatchPhase;
     use nostr_sdk::prelude::Keys;
 
     // テスト専用の秘密鍵から鍵を導出する。実際の運用で使用してはならない。
@@ -118,6 +126,30 @@ mod tests {
         controller.apply(&gamestart(players(1..=4)));
         controller.apply(&kyokustart());
         controller
+    }
+
+    #[test]
+    fn join_calls_follow_match_phase_and_reset_after_gameend() {
+        let mut controller = ChiihouLifecycleController::new(player_pubkey(1), true);
+        assert!(controller.accepts_join_calls());
+        controller.apply(&gamestart(players(1..=4)));
+        assert!(!controller.accepts_join_calls());
+        controller.apply(&kyokustart());
+        assert!(!controller.accepts_join_calls());
+        controller.apply(&ChiihouLifecycleNotification::KyokuEnd);
+        assert!(!controller.accepts_join_calls());
+        assert_eq!(
+            controller.apply(&gameend()),
+            ChiihouLifecycleEffect::EndGame
+        );
+        assert!(controller.accepts_join_calls());
+        controller = ChiihouLifecycleController::new(player_pubkey(1), true);
+        assert!(controller.accepts_join_calls());
+        assert_eq!(controller.table_snapshot(), ChiihouTableSnapshot::default());
+        assert_eq!(
+            controller.apply(&ChiihouLifecycleNotification::KyokuEnd),
+            ChiihouLifecycleEffect::PublishNext
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use bot_core::{MenzenAgent, NodocchiAgent, NormalAgent, TsumogiriAgent};
 use chiihou_client::{
     ChiihouAgentKind, ChiihouCliArgs, ChiihouRuntimeOptions, USAGE, build_cli_nostr_config,
-    load_chiihou_nsec, run_chiihou_client_auto_enter_with_options,
+    load_chiihou_nsec, run_chiihou_client_with_options,
 };
 use tracing::info;
 
@@ -25,6 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let nsec = load_chiihou_nsec()?;
     let config = build_cli_nostr_config(&nsec, &args)?;
     let options = ChiihouRuntimeOptions {
+        auto_join: args.auto_join,
         auto_next: args.auto_next,
         response_delay: args.response_delay(),
     };
@@ -38,6 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!(
         channel = %args.channel,
         agent = %args.agent,
+        auto_join = args.auto_join,
         auto_next = args.auto_next,
         response_delay_ms = args.response_delay_ms,
         relay_count = config.relay_urls().len(),
@@ -48,19 +50,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.agent {
         ChiihouAgentKind::Normal => {
             let mut agent = NormalAgent;
-            run_chiihou_client_auto_enter_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options(&config, options, &mut agent).await?;
         }
         ChiihouAgentKind::Tsumogiri => {
             let mut agent = TsumogiriAgent;
-            run_chiihou_client_auto_enter_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options(&config, options, &mut agent).await?;
         }
         ChiihouAgentKind::Nodocchi => {
             let mut agent = NodocchiAgent;
-            run_chiihou_client_auto_enter_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options(&config, options, &mut agent).await?;
         }
         ChiihouAgentKind::Menzen => {
             let mut agent = MenzenAgent::default();
-            run_chiihou_client_auto_enter_with_options(&config, options, &mut agent).await?;
+            run_chiihou_client_with_options(&config, options, &mut agent).await?;
         }
     }
 

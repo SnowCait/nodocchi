@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use bot_core::Agent;
+use nostr_sdk::prelude::{FromBech32, PublicKey};
 
 use crate::handler::{
     ChiihouHandlerError, reply_content_for_chiihou_content,
@@ -10,6 +11,7 @@ use crate::lifecycle::{
     ChiihouLifecycleError, ChiihouLifecycleNotification, parse_chiihou_lifecycle_notification,
 };
 use crate::match_state::ChiihouTableSnapshot;
+use crate::status::ChiihouStartupCommand;
 use crate::table_notification::{
     ChiihouTableNotification, ChiihouTableNotificationError, parse_chiihou_table_notification,
 };
@@ -59,6 +61,7 @@ pub enum ChiihouEventError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChiihouIncomingAction {
     Ignore,
+    Join(ChiihouStartupCommand),
     Reply(ChiihouOutgoingReply),
     Lifecycle(ChiihouLifecycleNotification),
     TableNotification(ChiihouTableNotification),
@@ -232,6 +235,32 @@ pub(crate) fn classify_incoming_event_with_state<A: Agent>(
     state: &ChiihouTableSnapshot,
     agent: &mut A,
 ) -> Result<ChiihouIncomingAction, ChiihouEventError> {
+    let words = event.content.split_whitespace();
+    let command = match words.clone().last() {
+        Some("join") => Some(ChiihouStartupCommand::Join),
+        Some("gamestart") => Some(ChiihouStartupCommand::Gamestart),
+        _ => None,
+    };
+    let command = command.filter(|_| {
+        words.clone().any(|word| {
+            word.strip_prefix("nostr:")
+                .filter(|npub| npub.starts_with("npub1"))
+                .is_some_and(|npub| PublicKey::from_bech32(npub).is_ok())
+        }) && !words.clone().any(|word| word == "NOTIFY" || word == "GET")
+    });
+    if let Some(command) = command {
+        return Ok(
+            if is_chiihou_request_kind(event.kind)
+                && event_targets_ai(event, &config.ai_pubkey_hex)
+                && event_channel_id(event, &config.channel_ids).is_some()
+                && seen.should_process(&event.id)
+            {
+                ChiihouIncomingAction::Join(command)
+            } else {
+                ChiihouIncomingAction::Ignore
+            },
+        );
+    }
     if !should_handle_event(event, config, seen) {
         return Ok(ChiihouIncomingAction::Ignore);
     }
@@ -253,6 +282,7 @@ pub fn process_incoming_event<A: Agent>(
     match classify_incoming_event(event, config, seen, agent)? {
         ChiihouIncomingAction::Reply(reply) => Ok(Some(reply)),
         ChiihouIncomingAction::Ignore
+        | ChiihouIncomingAction::Join(_)
         | ChiihouIncomingAction::Lifecycle(_)
         | ChiihouIncomingAction::TableNotification(_) => Ok(None),
     }
@@ -325,6 +355,102 @@ nostr:npub1ai000 GET sutehai?"
         "\
 :mahjong_m1::mahjong_m2::mahjong_m3: :mahjong_m4:
 nostr:npub1ai000 GET naku? ron pon chi"
+    }
+
+    #[test]
+    fn join_calls_require_target_kind_root_and_are_deduplicated() {
+        use nostr_sdk::prelude::{Keys, ToBech32};
+        let one = Keys::parse(&format!("{:064x}", 1))
+            .unwrap()
+            .public_key()
+            .to_bech32()
+            .unwrap();
+        let two = Keys::parse(&format!("{:064x}", 2))
+            .unwrap()
+            .public_key()
+            .to_bech32()
+            .unwrap();
+        let state = ChiihouTableSnapshot::default();
+        for (kind, command, expected) in [
+            (42, "join", ChiihouStartupCommand::Join),
+            (20000, "gamestart", ChiihouStartupCommand::Gamestart),
+        ] {
+            let mut event =
+                valid_event("call", &format!("皆さん nostr:{one} nostr:{two} {command}"));
+            event.pubkey = "other_pubkey".into();
+            event.kind = kind;
+            event.tags.push(tag(&["p", "another_bot"]));
+            let mut seen = SeenEventIds::new();
+            assert_eq!(
+                classify_incoming_event_with_state(
+                    &event,
+                    &config(),
+                    &mut seen,
+                    &state,
+                    &mut PickSecondAgent
+                )
+                .unwrap(),
+                ChiihouIncomingAction::Join(expected)
+            );
+            assert_eq!(
+                classify_incoming_event_with_state(
+                    &event,
+                    &config(),
+                    &mut seen,
+                    &state,
+                    &mut PickSecondAgent
+                )
+                .unwrap(),
+                ChiihouIncomingAction::Ignore
+            );
+            for (kind, tags) in [
+                (1, event.tags.clone()),
+                (
+                    42,
+                    vec![tag(&["p", "ai_pubkey"]), tag(&["e", "other", "", "root"])],
+                ),
+                (
+                    42,
+                    vec![
+                        tag(&["p", "other"]),
+                        tag(&["e", "channel_hanchan", "", "root"]),
+                    ],
+                ),
+            ] {
+                event.kind = kind;
+                event.tags = tags;
+                assert_eq!(
+                    classify_incoming_event_with_state(
+                        &event,
+                        &config(),
+                        &mut SeenEventIds::new(),
+                        &state,
+                        &mut PickSecondAgent
+                    )
+                    .unwrap(),
+                    ChiihouIncomingAction::Ignore
+                );
+            }
+        }
+        for content in [
+            format!("nostr:{one} NOTIFY gamestart"),
+            format!("nostr:{one} NOTIFY join"),
+            format!("nostr:{one} GET join"),
+        ] {
+            let mut event = valid_event("notice", &content);
+            event.pubkey = "other_pubkey".into();
+            assert_eq!(
+                classify_incoming_event_with_state(
+                    &event,
+                    &config(),
+                    &mut SeenEventIds::new(),
+                    &state,
+                    &mut PickSecondAgent
+                )
+                .unwrap(),
+                ChiihouIncomingAction::Ignore
+            );
+        }
     }
 
     #[test]

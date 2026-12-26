@@ -1,6 +1,6 @@
 # 地鳳 client
 
-`chiihou-client` は起動時に地鳳 server の最新卓状態を取得して `gamestart` / `join` を自動送信し、その後 Nostr relay 経由で request を受信して指定した Agent で返信します。
+`chiihou-client` は Nostr relay に接続して参加の呼び出しを待機し、対局中は request を受信して指定した Agent で返信します。対局終了後も常駐し、次の呼び出しを待ちます。
 
 ## 起動方法
 
@@ -12,7 +12,7 @@ cargo run -p chiihou-client --bin chiihou-client -- \
 ```
 
 ```text
-usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-next] [--response-delay-ms <MILLISECONDS>]
+usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-join] [--auto-next] [--response-delay-ms <MILLISECONDS>]
 ```
 
 | 引数 | 必須 | 内容 |
@@ -21,6 +21,7 @@ usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogir
 | `--agent` | 任意 | `normal`、`tsumogiri`、`nodocchi`、`menzen`。既定値は `normal`。各 Agent の位置づけは [麻雀 AI の概要](ai/overview.md#agent-構成) を参照 |
 | `--server-npub` | 任意 | server の NIP-19 `npub` または `nprofile`。省略時は既定 server |
 | `--relay` | 任意 | 接続先 relay の URL。複数回指定可能。指定時は指定した relay のみを使用し、省略時は既定 relay を使用する |
+| `--auto-join` | 任意 | 起動時に一度だけ卓状態を取得し、自動参加する |
 | `--auto-next` | 任意 | 局終了ごとに `next` を1回送信する |
 | `--response-delay-ms` | 任意 | GET reply と自動 next の publish 前に入れる遅延。ミリ秒、既定値 `0` |
 
@@ -74,7 +75,13 @@ cargo run -p chiihou-client --bin chiihou-client -- \
   --response-delay-ms 5000
 ```
 
-## 自動参加動作
+## 呼び出しによる参加
+
+設定したチャンネルで `nostr:<AI_NPUB> join` または `nostr:<AI_NPUB> gamestart` と呼び出すと、server に対応するコマンドを送信します。複数の Bot をメンションできます。対局開始後から対局終了までは呼び出しを無視します。呼び出しへの参加コマンドに応答遅延は適用しません。
+
+## 起動時の自動参加動作
+
+`--auto-join` を指定した場合のみ、起動時に一度、次の処理を行います。
 
 - 卓が存在しなければ `gamestart`
 - 募集中なら `join`
