@@ -70,7 +70,6 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
         let mut agent = NormalAgent;
         let output = GameOutput::new(dir.clone(), true, logging.clone(), AgentKind::Normal);
         let config = ClientConfig::from_parts("test-token".into(), Some(endpoint));
-        let before = time::OffsetDateTime::now_local().unwrap().date();
         let result = run_riichilab_client(
             config,
             &mut agent,
@@ -94,20 +93,6 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
                 .map(|entry| entry.unwrap().path())
                 .collect();
             assert_eq!(days.len(), 1);
-            let after = time::OffsetDateTime::now_local().unwrap().date();
-            let dates = [before, after].map(|date| {
-                format!(
-                    "{:04}{:02}{:02}",
-                    date.year(),
-                    u8::from(date.month()),
-                    date.day()
-                )
-            });
-            assert!(
-                dates
-                    .iter()
-                    .any(|date| days[0].file_name().unwrap() == date.as_str())
-            );
             let log = std::fs::read_to_string(days[0].join(format!("{GAME}.log"))).unwrap();
             assert!(log.contains("game logging started"), "{log}");
             assert!(

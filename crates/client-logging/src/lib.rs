@@ -36,7 +36,7 @@ pub fn open_log_file(path: &Path) -> Result<File, LoggingError> {
         })
 }
 
-pub fn date_directory(base: &Path, date: time::Date) -> io::Result<PathBuf> {
+fn date_directory(base: &Path, date: time::Date) -> io::Result<PathBuf> {
     let directory = base.join(format!(
         "{:04}{:02}{:02}",
         date.year(),
@@ -210,4 +210,49 @@ pub fn init(has_log_dir: bool) -> FileControl {
         subscriber.init();
     }
     control
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::{Date, Month, OffsetDateTime};
+
+    #[test]
+    fn date_directory_formats_date_and_creates_nested_directory() {
+        let base = std::env::temp_dir().join(format!("client-logging-date-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let date = Date::from_calendar_date(2026, Month::January, 2).unwrap();
+        let directory = date_directory(&base.join("nested"), date).unwrap();
+        assert_eq!(directory, base.join("nested/20260102"));
+        assert!(directory.is_dir());
+        assert_eq!(
+            date_directory(&base.join("nested"), date).unwrap(),
+            directory
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn local_date_directory_uses_current_local_date_and_handles_creation_failure() {
+        let base =
+            std::env::temp_dir().join(format!("client-logging-local-date-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let before = OffsetDateTime::now_local()
+            .unwrap()
+            .date()
+            .to_string()
+            .replace('-', "");
+        let directory = local_date_directory(&base).unwrap();
+        let after = OffsetDateTime::now_local()
+            .unwrap()
+            .date()
+            .to_string()
+            .replace('-', "");
+        assert!(directory == base.join(before) || directory == base.join(after));
+        assert!(directory.is_dir());
+        let blocked = base.join("blocked");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        assert!(local_date_directory(&blocked).is_none());
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
