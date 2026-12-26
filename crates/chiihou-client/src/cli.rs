@@ -61,7 +61,7 @@ impl ChiihouCliArgs {
     where
         I: IntoIterator<Item = String>,
     {
-        let mut args = args.into_iter().peekable();
+        let mut args = args.into_iter();
         let mut server_npub = None;
         let mut relays = Vec::new();
         let mut channel = None;
@@ -78,10 +78,11 @@ impl ChiihouCliArgs {
                     server_npub = Some(args.next().ok_or(ChiihouCliError::MissingServerNpubValue)?);
                 }
                 "--relay" => {
-                    if args.peek().is_none_or(|value| value.starts_with("--")) {
-                        return Err(ChiihouCliError::MissingRelayValue);
-                    }
-                    relays.push(args.next().unwrap());
+                    relays.push(
+                        args.next()
+                            .filter(|value| !value.starts_with("--"))
+                            .ok_or(ChiihouCliError::MissingRelayValue)?,
+                    );
                 }
                 "--channel" => {
                     if channel.is_some() {
