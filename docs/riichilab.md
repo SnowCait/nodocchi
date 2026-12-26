@@ -82,12 +82,12 @@ cargo run -p riichilab-client --bin riichilab-client -- \
   --log-dir logs
 ```
 
-指定された directory の下に、`start_game` を受け取った時点のローカル日付と、RiichiLab が発行する `game_uuid` を使って保存します。日付 directory は自動生成され、対局中に日付が変わっても保存先は変わりません。通常 log は追記され、ANSI escape sequence を含みません。対局開始前の log は console のみです。`--log-dir` 未指定時は file を作成しません。
+指定された directory の下に、`start_game` を受け取った時点のローカル日時と、RiichiLab が発行する `game_uuid` を使って保存します。日付 directory は自動生成され、対局中に日付が変わっても保存先は変わりません。通常 log は追記され、ANSI escape sequence を含みません。対局開始前の log は console のみです。`--log-dir` 未指定時は file を作成しません。
 
 ```text
-logs/YYYYMMDD/{game_uuid}.log
-logs/YYYYMMDD/{game_uuid}-slow.log
-logs/YYYYMMDD/{game_uuid}-capture.jsonl
+logs/YYYYMMDD/HHMMSS_{game_uuid}.log
+logs/YYYYMMDD/HHMMSS_{game_uuid}-slow.log
+logs/YYYYMMDD/HHMMSS_{game_uuid}-capture.jsonl
 ```
 
 slow log は slow request が初めて発生した時点で作成し、slow request がなければ作成しません。`slow request_action response` のみを記録し、investigation file filter や `RUST_LOG` に依存しません。正常終了までに slow request があった場合、検出件数と保存先の path を console へ WARN で通知します。件数は保存の成功を意味しません。
@@ -142,7 +142,7 @@ cargo run -p riichilab-client --bin riichilab-client -- \
 | 保存対象 (client) | WebSocket へ送信した action payload |
 | 保存内容 | 受信 / 送信した protocol payload そのもの |
 | 順序 | client が観測した event / action の時系列順。`request_id` で並べ替えない |
-| file | `--log-dir` 配下の `{game_uuid}-capture.jsonl`。大きな base64 observation を通常 log に混ぜない |
+| file | `--log-dir` 配下の `YYYYMMDD/HHMMSS_{game_uuid}-capture.jsonl`。大きな base64 observation を通常 log に混ぜない |
 | 未指定時 | envelope 構築、clone、file I/O を含む capture 処理を行わない |
 
 ### record envelope
@@ -172,8 +172,8 @@ capture file は `start_game` の受信時に作成し、同じ `start_game` か
 1対局中の record は順次追記されます。JSONL なので途中終了時も書き込み済み record を利用でき、`jq` などで絞り込めます。
 
 ```bash
-jq -c 'select(.direction == "server" and .event.type == "request_action" and .event.request_id == 425)' logs/YYYYMMDD/{game_uuid}-capture.jsonl
-jq -c 'select(.direction == "client")' logs/YYYYMMDD/{game_uuid}-capture.jsonl
+jq -c 'select(.direction == "server" and .event.type == "request_action" and .event.request_id == 425)' logs/YYYYMMDD/HHMMSS_{game_uuid}-capture.jsonl
+jq -c 'select(.direction == "client")' logs/YYYYMMDD/HHMMSS_{game_uuid}-capture.jsonl
 ```
 
 書き込みは通常 log と同じ non-blocking writer を使い、request deadline より capture I/O を優先しません。buffer overflow 時は応答を遅らせる代わりに record を落とし、件数を warning log に出します。capture file を作成・書き込みできない場合は警告し、その対局中の capture だけを停止します。

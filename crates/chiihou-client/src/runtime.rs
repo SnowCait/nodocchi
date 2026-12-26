@@ -1496,6 +1496,7 @@ nostr:npub1ai000 GET sutehai?"
 
     #[tokio::test]
     async fn match_notifications_open_and_close_separate_logs() {
+        use nostr_sdk::prelude::FromBech32;
         use std::collections::VecDeque;
         use tracing_subscriber::layer::SubscriberExt;
 
@@ -1582,8 +1583,27 @@ nostr:npub1ai000 GET sutehai?"
             .map(|entry| entry.unwrap().path())
             .collect();
         assert_eq!(dirs.len(), 1);
-        let first_log = std::fs::read_to_string(dirs[0].join(format!("{}.log", ids[0]))).unwrap();
-        let second_log = std::fs::read_to_string(dirs[0].join(format!("{}.log", ids[1]))).unwrap();
+        let paths: Vec<_> = std::fs::read_dir(&dirs[0])
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(paths.len(), 2);
+        let read_log = |id| {
+            let path = paths
+                .iter()
+                .find(|path| {
+                    let stem = path.file_stem().unwrap().to_str().unwrap();
+                    let (time, encoded) = stem.split_once('_').unwrap();
+                    assert_eq!(time.len(), 6);
+                    assert!(time.bytes().all(|b| b.is_ascii_digit()));
+                    nostr_sdk::prelude::nip19::Nip19Event::from_bech32(encoded).unwrap()
+                        == nostr_sdk::prelude::nip19::Nip19Event::new(id)
+                })
+                .unwrap();
+            std::fs::read_to_string(path).unwrap()
+        };
+        let first_log = read_log(ids[0]);
+        let second_log = read_log(ids[1]);
         for log in [&first_log, &second_log] {
             assert_eq!(log.matches("game logging started").count(), 1, "{log}");
             assert!(log.contains("chiihou game ended"), "{log}");

@@ -93,7 +93,20 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
                 .map(|entry| entry.unwrap().path())
                 .collect();
             assert_eq!(days.len(), 1);
-            let log = std::fs::read_to_string(days[0].join(format!("{GAME}.log"))).unwrap();
+            let paths: Vec<_> = std::fs::read_dir(&days[0])
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            let log_path = paths
+                .iter()
+                .find(|path| path.extension().is_some_and(|ext| ext == "log"))
+                .unwrap();
+            let prefix = log_path.file_stem().unwrap().to_str().unwrap();
+            let (time, id) = prefix.split_once('_').unwrap();
+            assert_eq!(time.len(), 6);
+            assert!(time.bytes().all(|b| b.is_ascii_digit()));
+            assert_eq!(id, GAME);
+            let log = std::fs::read_to_string(log_path).unwrap();
             assert!(log.contains("game logging started"), "{log}");
             assert!(
                 log.contains("git_revision=")
@@ -114,7 +127,7 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
                 "{log}"
             );
             let text =
-                std::fs::read_to_string(days[0].join(format!("{GAME}-capture.jsonl"))).unwrap();
+                std::fs::read_to_string(days[0].join(format!("{prefix}-capture.jsonl"))).unwrap();
             let records: Vec<_> = text
                 .lines()
                 .map(|line| CaptureRecord::from_json_line(line).unwrap())

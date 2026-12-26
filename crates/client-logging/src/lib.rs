@@ -36,7 +36,8 @@ pub fn open_log_file(path: &Path) -> Result<File, LoggingError> {
         })
 }
 
-fn date_directory(base: &Path, date: time::Date) -> io::Result<PathBuf> {
+fn game_path(base: &Path, id: &str, now: time::OffsetDateTime) -> io::Result<PathBuf> {
+    let date = now.date();
     let directory = base.join(format!(
         "{:04}{:02}{:02}",
         date.year(),
@@ -46,20 +47,25 @@ fn date_directory(base: &Path, date: time::Date) -> io::Result<PathBuf> {
     std::fs::create_dir_all(&directory).map_err(|error| {
         io::Error::new(error.kind(), format!("{}: {error}", directory.display()))
     })?;
-    Ok(directory)
+    Ok(directory.join(format!(
+        "{:02}{:02}{:02}_{id}",
+        now.hour(),
+        now.minute(),
+        now.second()
+    )))
 }
 
-/// 現在のローカル日付の保存先を作り、失敗時は警告して保存を見送る。
-pub fn local_date_directory(base: &Path) -> Option<PathBuf> {
-    let date = match time::OffsetDateTime::now_local() {
-        Ok(now) => now.date(),
+/// 現在のローカル日時から対局の保存先接頭辞を作る。
+pub fn local_game_path(base: &Path, id: &str) -> Option<PathBuf> {
+    let now = match time::OffsetDateTime::now_local() {
+        Ok(now) => now,
         Err(error) => {
-            eprintln!("WARN game output disabled: cannot determine local date: {error}");
+            eprintln!("WARN game output disabled: cannot determine local date and time: {error}");
             return None;
         }
     };
-    match date_directory(base, date) {
-        Ok(directory) => Some(directory),
+    match game_path(base, id, now) {
+        Ok(path) => Some(path),
         Err(error) => {
             eprintln!("WARN game output disabled: cannot create {error}");
             None
@@ -232,41 +238,36 @@ mod tests {
     }
 
     #[test]
-    fn date_directory_formats_date_and_creates_nested_directory() {
+    fn game_path_formats_local_date_and_time_and_creates_directory() {
         let base = std::env::temp_dir().join(format!("client-logging-date-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let date = Date::from_calendar_date(2026, Month::January, 2).unwrap();
-        let directory = date_directory(&base.join("nested"), date).unwrap();
-        assert_eq!(directory, base.join("nested/20260102"));
-        assert!(directory.is_dir());
-        assert_eq!(
-            date_directory(&base.join("nested"), date).unwrap(),
-            directory
-        );
+        let now = Date::from_calendar_date(2026, Month::January, 2)
+            .unwrap()
+            .with_hms(3, 4, 5)
+            .unwrap()
+            .assume_offset(time::UtcOffset::from_hms(9, 0, 0).unwrap());
+        let path = game_path(&base.join("nested"), "game", now).unwrap();
+        assert_eq!(path, base.join("nested/20260102/030405_game"));
+        assert!(path.parent().unwrap().is_dir());
+        assert_eq!(game_path(&base.join("nested"), "game", now).unwrap(), path);
         std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
-    fn local_date_directory_uses_current_local_date_and_handles_creation_failure() {
+    fn local_game_path_uses_current_local_time_and_handles_creation_failure() {
         let base =
             std::env::temp_dir().join(format!("client-logging-local-date-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let before = OffsetDateTime::now_local()
-            .unwrap()
-            .date()
-            .to_string()
-            .replace('-', "");
-        let directory = local_date_directory(&base).unwrap();
-        let after = OffsetDateTime::now_local()
-            .unwrap()
-            .date()
-            .to_string()
-            .replace('-', "");
-        assert!(directory == base.join(before) || directory == base.join(after));
-        assert!(directory.is_dir());
+        let before = OffsetDateTime::now_local().unwrap();
+        let path = local_game_path(&base, "game").unwrap();
+        let after = OffsetDateTime::now_local().unwrap();
+        assert!(
+            path == game_path(&base, "game", before).unwrap()
+                || path == game_path(&base, "game", after).unwrap()
+        );
         let blocked = base.join("blocked");
         std::fs::write(&blocked, b"not a directory").unwrap();
-        assert!(local_date_directory(&blocked).is_none());
+        assert!(local_game_path(&blocked, "game").is_none());
         std::fs::remove_dir_all(base).unwrap();
     }
 
