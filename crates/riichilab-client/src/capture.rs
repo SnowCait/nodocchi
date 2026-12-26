@@ -9,6 +9,7 @@ use tracing::warn;
 use tracing_appender::non_blocking::{NonBlocking, NonBlockingBuilder, WorkerGuard};
 
 use crate::convert::possible_actions_to_legal_actions;
+use crate::logging::FailClosed;
 use crate::observation::{
     DecodedObservation, ObservationError, ObservationPayload, game_context_from_decoded_observation,
 };
@@ -73,7 +74,7 @@ pub fn init(path: Option<&Path>) -> Result<Option<(SessionCapture, WorkerGuard)>
     let (writer, guard) = NonBlockingBuilder::default()
         .lossy(true)
         .thread_name(CAPTURE_THREAD_NAME)
-        .finish(open_capture_file(path)?);
+        .finish(FailClosed::new(open_capture_file(path)?, path, "capture"));
     Ok(Some((SessionCapture::new(writer), guard)))
 }
 
@@ -92,14 +93,14 @@ fn open_capture_file(path: &Path) -> Result<File, CaptureError> {
 /// client 1起動 = 1対局の双方向 session capture writer。
 #[derive(Debug)]
 pub struct SessionCapture {
-    writer: NonBlocking,
+    writer: Option<NonBlocking>,
     line: String,
 }
 
 impl SessionCapture {
     fn new(writer: NonBlocking) -> Self {
         Self {
-            writer,
+            writer: Some(writer),
             line: String::new(),
         }
     }
@@ -113,6 +114,9 @@ impl SessionCapture {
     }
 
     fn write_record(&mut self, direction: CaptureDirection, raw_text: &str) {
+        let Some(writer) = self.writer.as_mut() else {
+            return;
+        };
         let Some(event) = jsonl_event(raw_text) else {
             warn!(
                 direction = direction.as_str(),
@@ -125,13 +129,14 @@ impl SessionCapture {
         push_record(&mut self.line, direction, &event);
         self.line.push('\n');
 
-        let dropped_before = self.writer.error_counter().dropped_lines();
-        if let Err(error) = self.writer.write_all(self.line.as_bytes()) {
-            warn!(error = %error, "failed to write capture record");
+        let dropped_before = writer.error_counter().dropped_lines();
+        if let Err(error) = writer.write_all(self.line.as_bytes()) {
+            eprintln!("WARN capture output disabled: {error}");
+            self.writer = None;
             return;
         }
 
-        let dropped = self.writer.error_counter().dropped_lines();
+        let dropped = writer.error_counter().dropped_lines();
         if dropped > dropped_before {
             warn!(dropped, "capture record dropped by the non-blocking writer");
         }

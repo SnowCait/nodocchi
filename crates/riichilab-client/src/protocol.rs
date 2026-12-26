@@ -183,7 +183,11 @@ pub fn mjai_action_type(action: &MjaiAction) -> &'static str {
 #[serde(tag = "type")]
 pub enum MjaiEvent {
     #[serde(rename = "start_game")]
-    StartGame { id: u8 },
+    StartGame {
+        id: u8,
+        #[serde(default)]
+        game_uuid: Option<serde_json::Value>,
+    },
 
     #[serde(rename = "start_kyoku")]
     StartKyoku {
@@ -651,7 +655,28 @@ mod tests {
     #[test]
     fn start_game_parses() {
         let event: MjaiEvent = serde_json::from_str(r#"{"type":"start_game","id":2}"#).unwrap();
-        assert_eq!(event, MjaiEvent::StartGame { id: 2 });
+        assert_eq!(
+            event,
+            MjaiEvent::StartGame {
+                id: 2,
+                game_uuid: None
+            }
+        );
+        let event: MjaiEvent = serde_json::from_str(
+            r#"{"type":"start_game","id":2,"game_uuid":"3f2a9c1e-5b7d-4e8a-9c16-0d2f4a6b8c1e"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            event,
+            MjaiEvent::StartGame {
+                id: 2,
+                game_uuid: Some(serde_json::json!("3f2a9c1e-5b7d-4e8a-9c16-0d2f4a6b8c1e")),
+            }
+        );
+        assert!(
+            serde_json::from_str::<MjaiEvent>(r#"{"type":"start_game","id":2,"game_uuid":42}"#)
+                .is_ok()
+        );
     }
 
     #[test]

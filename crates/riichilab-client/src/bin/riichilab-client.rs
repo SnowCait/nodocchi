@@ -1,7 +1,7 @@
 use bot_core::NormalAgent;
 use riichilab_client::validation_policy::AgentKind;
 use riichilab_client::{
-    CliArgs, ClientConfig, ClientExitCondition, ConnectionMode, USAGE, capture,
+    CliArgs, ClientConfig, ClientExitCondition, ConnectionMode, USAGE,
     install_default_crypto_provider, logging, run_riichilab_client,
 };
 use tracing::info;
@@ -19,27 +19,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     install_default_crypto_provider();
 
-    let log_guard = match logging::init(args.log_file.as_deref()) {
-        Ok(guard) => guard,
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-    };
+    let logging = logging::init(args.log_dir.is_some());
 
     info!(
         version = %env!("CARGO_PKG_VERSION"),
         git_revision = %env!("GIT_REVISION"),
         "starting riichilab-client"
     );
-
-    let (capture, _capture_guard) = match capture::init(args.capture_file.as_deref()) {
-        Ok(capture) => capture.unzip(),
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-    };
 
     let config = ClientConfig::from_env_with_endpoint(args.mode.endpoint().to_string())?;
     let agent_kind = match args.agent {
@@ -55,13 +41,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     info!(mode = %args.mode, agent_kind = %agent_kind, "selected mode and agent");
-    if let Some(path) = args.capture_file.as_deref() {
-        info!(capture_file = %path.display(), "capturing the session to JSONL");
+    if let (true, Some(directory)) = (args.capture, args.log_dir.as_deref()) {
+        info!(log_dir = %directory.display(), "capturing the session to JSONL");
     }
-
-    run_riichilab_client(config, &mut fallback_agent, policy, exit_condition, capture).await?;
-    if let Some(log_guard) = &log_guard {
-        log_guard.warn_if_slow_requests_recorded();
-    }
+    let output = args.log_dir.map(|directory| {
+        riichilab_client::session::GameOutput::new(directory, args.capture, logging, agent_kind)
+    });
+    run_riichilab_client(config, &mut fallback_agent, policy, exit_condition, output).await?;
     Ok(())
 }

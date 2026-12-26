@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::config::ClientConfig;
 use crate::validation_policy::AgentKind;
 
-pub const USAGE: &str = "usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-file <PATH>] [--capture-file <PATH>]";
+pub const USAGE: &str = "usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-dir <PATH>] [--capture]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConnectionMode {
@@ -34,8 +34,8 @@ impl std::fmt::Display for ConnectionMode {
 pub struct CliArgs {
     pub mode: ConnectionMode,
     pub agent: Option<AgentKind>,
-    pub log_file: Option<PathBuf>,
-    pub capture_file: Option<PathBuf>,
+    pub log_dir: Option<PathBuf>,
+    pub capture: bool,
 }
 
 impl CliArgs {
@@ -46,8 +46,8 @@ impl CliArgs {
         let mut args = args.into_iter();
         let mut mode = None;
         let mut agent = None;
-        let mut log_file = None;
-        let mut capture_file = None;
+        let mut log_dir = None;
+        let mut capture = false;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -61,14 +61,14 @@ impl CliArgs {
                             .map_err(|_| CliError::UnknownAgent(value))?,
                     );
                 }
-                "--log-file" => {
-                    let value = args.next().ok_or(CliError::MissingLogFileValue)?;
-                    log_file = Some(PathBuf::from(value));
+                "--log-dir" => {
+                    let value = args
+                        .next()
+                        .filter(|value| !value.starts_with('-'))
+                        .ok_or(CliError::MissingLogDirValue)?;
+                    log_dir = Some(PathBuf::from(value));
                 }
-                "--capture-file" => {
-                    let value = args.next().ok_or(CliError::MissingCaptureFileValue)?;
-                    capture_file = Some(PathBuf::from(value));
-                }
+                "--capture" => capture = true,
                 other if other.starts_with('-') => {
                     return Err(CliError::UnknownOption(other.to_string()));
                 }
@@ -76,11 +76,14 @@ impl CliArgs {
             }
         }
 
+        if capture && log_dir.is_none() {
+            return Err(CliError::CaptureRequiresLogDir);
+        }
         Ok(Self {
             mode: mode.unwrap_or_default(),
             agent,
-            log_file,
-            capture_file,
+            log_dir,
+            capture,
         })
     }
 }
@@ -99,11 +102,11 @@ pub enum CliError {
     #[error("unknown agent: {0}")]
     UnknownAgent(String),
 
-    #[error("--log-file requires a value")]
-    MissingLogFileValue,
+    #[error("--log-dir requires a value")]
+    MissingLogDirValue,
 
-    #[error("--capture-file requires a value")]
-    MissingCaptureFileValue,
+    #[error("--capture requires --log-dir")]
+    CaptureRequiresLogDir,
 }
 
 #[cfg(test)]
@@ -119,8 +122,8 @@ mod tests {
         let args = parse(&[]).unwrap();
         assert_eq!(args.mode, ConnectionMode::Validate);
         assert_eq!(args.agent, None);
-        assert_eq!(args.log_file, None);
-        assert_eq!(args.capture_file, None);
+        assert_eq!(args.log_dir, None);
+        assert!(!args.capture);
     }
 
     #[test]
@@ -156,68 +159,48 @@ mod tests {
     }
 
     #[test]
-    fn parses_log_file_option() {
-        let args = parse(&["--log-file", "logs/ranked.log"]).unwrap();
-        assert_eq!(args.log_file, Some(PathBuf::from("logs/ranked.log")));
+    fn parses_log_dir_and_capture_in_either_order() {
+        for args in [
+            vec![
+                "ranked",
+                "--agent",
+                "nodocchi",
+                "--log-dir",
+                "logs",
+                "--capture",
+            ],
+            vec![
+                "ranked",
+                "--capture",
+                "--log-dir",
+                "logs",
+                "--agent",
+                "nodocchi",
+            ],
+        ] {
+            let args = parse(&args).unwrap();
+            assert_eq!(args.mode, ConnectionMode::Ranked);
+            assert_eq!(args.agent, Some(AgentKind::Nodocchi));
+            assert_eq!(args.log_dir, Some(PathBuf::from("logs")));
+            assert!(args.capture);
+        }
+        assert!(!parse(&["--log-dir", "logs"]).unwrap().capture);
     }
 
     #[test]
-    fn parses_log_file_option_with_mode_and_agent() {
-        let args = parse(&[
-            "ranked",
-            "--agent",
-            "nodocchi",
-            "--log-file",
-            "logs/ranked.log",
-        ])
-        .unwrap();
-        assert_eq!(args.mode, ConnectionMode::Ranked);
-        assert_eq!(args.agent, Some(AgentKind::Nodocchi));
-        assert_eq!(args.log_file, Some(PathBuf::from("logs/ranked.log")));
-    }
-
-    #[test]
-    fn parses_capture_file_option() {
-        let args = parse(&["--capture-file", "logs/ranked-capture.jsonl"]).unwrap();
+    fn rejects_missing_directory_and_old_options() {
+        assert_eq!(parse(&["--capture"]), Err(CliError::CaptureRequiresLogDir));
+        assert_eq!(parse(&["--log-dir"]), Err(CliError::MissingLogDirValue));
         assert_eq!(
-            args.capture_file,
-            Some(PathBuf::from("logs/ranked-capture.jsonl"))
+            parse(&["--log-dir", "--capture"]),
+            Err(CliError::MissingLogDirValue)
         );
-        assert_eq!(args.log_file, None);
-    }
-
-    #[test]
-    fn parses_capture_file_option_with_mode_agent_and_log_file() {
-        let args = parse(&[
-            "ranked",
-            "--agent",
-            "nodocchi",
-            "--log-file",
-            "logs/ranked.log",
-            "--capture-file",
-            "logs/ranked-capture.jsonl",
-        ])
-        .unwrap();
-        assert_eq!(args.mode, ConnectionMode::Ranked);
-        assert_eq!(args.agent, Some(AgentKind::Nodocchi));
-        assert_eq!(args.log_file, Some(PathBuf::from("logs/ranked.log")));
-        assert_eq!(
-            args.capture_file,
-            Some(PathBuf::from("logs/ranked-capture.jsonl"))
-        );
-    }
-
-    #[test]
-    fn rejects_missing_capture_file_value() {
-        assert_eq!(
-            parse(&["--capture-file"]),
-            Err(CliError::MissingCaptureFileValue)
-        );
-    }
-
-    #[test]
-    fn rejects_missing_log_file_value() {
-        assert_eq!(parse(&["--log-file"]), Err(CliError::MissingLogFileValue));
+        for option in ["--log-file", "--capture-file"] {
+            assert_eq!(
+                parse(&[option, "path"]),
+                Err(CliError::UnknownOption(option.into()))
+            );
+        }
     }
 
     #[test]

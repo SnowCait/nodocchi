@@ -177,7 +177,7 @@ impl ValidationState {
     /// server event を live client と replay で共通の validation state へ反映する。
     pub fn on_event(&mut self, event: &MjaiEvent) {
         match event {
-            MjaiEvent::StartGame { id } => self.on_start_game(*id),
+            MjaiEvent::StartGame { id, .. } => self.on_start_game(*id),
             MjaiEvent::StartKyoku { .. } => self.on_start_kyoku(),
             MjaiEvent::Tsumo { actor, pai } => self.on_tsumo(*actor, pai.clone()),
             MjaiEvent::Dahai {
