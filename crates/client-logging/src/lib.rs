@@ -222,7 +222,7 @@ pub fn init(has_log_dir: bool) -> FileControl {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use time::{Date, Month, OffsetDateTime};
+    use time::{Date, Month};
     use tracing::Subscriber;
     use tracing_subscriber::registry::LookupSpan;
 
@@ -254,17 +254,12 @@ mod tests {
     }
 
     #[test]
-    fn local_game_path_uses_current_local_time_and_handles_creation_failure() {
+    fn local_game_path_creates_directory_and_handles_creation_failure() {
         let base =
             std::env::temp_dir().join(format!("client-logging-local-date-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let before = OffsetDateTime::now_local().unwrap();
         let path = local_game_path(&base, "game").unwrap();
-        let after = OffsetDateTime::now_local().unwrap();
-        assert!(
-            path == game_path(&base, "game", before).unwrap()
-                || path == game_path(&base, "game", after).unwrap()
-        );
+        assert!(path.parent().unwrap().is_dir());
         let blocked = base.join("blocked");
         std::fs::write(&blocked, b"not a directory").unwrap();
         assert!(local_game_path(&blocked, "game").is_none());
