@@ -6,7 +6,7 @@ use nostr_sdk::prelude::{FromBech32, PublicKey};
 use crate::config::{CHIIHOU_SERVER_NPUB, ChiihouChannel, ChiihouConfigError, ChiihouNostrConfig};
 use crate::secret::{ChiihouSecretError, validate_chiihou_nsec};
 
-pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-next] [--response-delay-ms <MILLISECONDS>]";
+pub const USAGE: &str = "usage: chiihou-client --channel <hanchan|tonpuu|nevent> [--agent normal|tsumogiri|nodocchi|menzen] [--server-npub <NPUB_OR_NPROFILE>] [--relay <URL>]... [--auto-next] [--response-delay-ms <MILLISECONDS>]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChiihouAgentKind {
@@ -221,12 +221,12 @@ pub fn build_cli_nostr_config(
     let valid_nsec = validate_chiihou_nsec(nsec)?;
     let server_npub = resolve_server_npub(args.server_npub.as_deref())?;
     let config = if args.relays.is_empty() {
-        ChiihouNostrConfig::new(&valid_nsec, &server_npub, args.channel)?
+        ChiihouNostrConfig::new(&valid_nsec, &server_npub, args.channel.clone())?
     } else {
         ChiihouNostrConfig::with_relays(
             &valid_nsec,
             &server_npub,
-            args.channel,
+            args.channel.clone(),
             args.relays.clone(),
         )?
     };
@@ -236,7 +236,8 @@ pub fn build_cli_nostr_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr_sdk::prelude::{Keys, RelayUrl, ToBech32};
+    use nostr_sdk::prelude::nip19::Nip19Event;
+    use nostr_sdk::prelude::{EventId, Keys, Kind, RelayUrl, ToBech32};
 
     // テスト専用の秘密鍵。実際の運用で使用してはならない。
     const TEST_AI_SECRET_KEY_HEX: &str =
@@ -783,6 +784,50 @@ mod tests {
     #[test]
     fn default_server_npub_is_valid_npub() {
         assert!(PublicKey::from_bech32(CHIIHOU_SERVER_NPUB).is_ok());
+    }
+
+    #[test]
+    fn nevent_channel_uses_event_id_and_ignores_metadata() {
+        let event_id =
+            EventId::from_hex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+                .unwrap();
+        let nevent = Nip19Event::new(event_id)
+            .author(
+                Keys::parse(TEST_SERVER_SECRET_KEY_HEX)
+                    .unwrap()
+                    .public_key(),
+            )
+            .kind(Kind::TextNote)
+            .relays([RelayUrl::parse("wss://hint.example.com/").unwrap()])
+            .to_bech32()
+            .unwrap();
+        let args = parse(&["--channel", &nevent, "--relay", "wss://chosen.example/"]).unwrap();
+        let config = build_cli_nostr_config(&ai_nsec(), &args).unwrap();
+        assert_eq!(config.event_config().channel_ids, [event_id.to_hex()]);
+        assert_eq!(config.relay_urls(), ["wss://chosen.example/"]);
+        assert_eq!(config.event_config().server_npub, CHIIHOU_SERVER_NPUB);
+        assert_eq!(args.channel.to_string(), event_id.to_hex());
+
+        let args = parse(&["--channel", &nevent]).unwrap();
+        let config = build_cli_nostr_config(&ai_nsec(), &args).unwrap();
+        assert_eq!(config.relay_urls(), crate::config::DEFAULT_RELAY_URLS);
+    }
+
+    #[test]
+    fn rejects_invalid_nevent_and_other_event_id_formats() {
+        let event_id =
+            EventId::from_hex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+                .unwrap();
+        for value in [
+            "nevent1invalid".to_string(),
+            event_id.to_bech32().unwrap(),
+            event_id.to_hex(),
+        ] {
+            assert_eq!(
+                parse(&["--channel", &value]),
+                Err(ChiihouCliError::UnknownChannel(value.clone()))
+            );
+        }
     }
 
     #[test]

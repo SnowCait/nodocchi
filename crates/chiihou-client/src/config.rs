@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use nostr_sdk::prelude::nip19::Nip19Profile;
+use nostr_sdk::prelude::nip19::{Nip19Event, Nip19Profile};
 use nostr_sdk::prelude::{FromBech32, Keys, PublicKey, ToBech32};
 
 use crate::event::ChiihouEventConfig;
@@ -16,17 +16,19 @@ pub const HANCHAN_CHANNEL_ID: &str =
 pub const TONPUU_CHANNEL_ID: &str =
     "06ddcb27b27f667d6487b5128625f25cb2148cf87bff0502aaffe5ca705dc626";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChiihouChannel {
     Hanchan,
     Tonpuu,
+    Nevent(String),
 }
 
 impl ChiihouChannel {
-    pub fn channel_id(self) -> &'static str {
+    pub fn channel_id(&self) -> &str {
         match self {
             Self::Hanchan => HANCHAN_CHANNEL_ID,
             Self::Tonpuu => TONPUU_CHANNEL_ID,
+            Self::Nevent(id) => id,
         }
     }
 }
@@ -36,6 +38,7 @@ impl std::fmt::Display for ChiihouChannel {
         match self {
             Self::Hanchan => write!(f, "hanchan"),
             Self::Tonpuu => write!(f, "tonpuu"),
+            Self::Nevent(id) => write!(f, "{id}"),
         }
     }
 }
@@ -53,7 +56,9 @@ impl FromStr for ChiihouChannel {
         } else if s.eq_ignore_ascii_case("tonpuu") {
             Ok(Self::Tonpuu)
         } else {
-            Err(ChiihouChannelParseError(s.to_string()))
+            Nip19Event::from_bech32(s)
+                .map(|event| Self::Nevent(event.event_id.to_hex()))
+                .map_err(|_| ChiihouChannelParseError(s.to_string()))
         }
     }
 }
