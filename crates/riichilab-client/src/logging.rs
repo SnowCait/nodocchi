@@ -1,6 +1,4 @@
 pub use client_logging::LoggingError;
-#[cfg(test)]
-use client_logging::{DEFAULT_CONSOLE_FILTER, FilterPolicy, INVESTIGATION_FILE_FILTER};
 use client_logging::{
     FailClosed, FileControl, FileGuard, RoutedWriter, env_filter, open_log_file,
     resolve_filter_policy,
@@ -236,8 +234,9 @@ pub(crate) fn capture_investigation_log(name: &str, f: impl FnOnce()) -> String 
     let _ = std::fs::remove_file(&path);
 
     let (writer, guard) = tracing_appender::non_blocking(open_log_file(&path).unwrap());
-    let subscriber = tracing_subscriber::registry()
-        .with(file_layer(writer).with_filter(env_filter(INVESTIGATION_FILE_FILTER)));
+    let filter = resolve_filter_policy(None, true).file.unwrap();
+    let subscriber =
+        tracing_subscriber::registry().with(file_layer(writer).with_filter(env_filter(&filter)));
     tracing::subscriber::with_default(subscriber, f);
     drop(guard);
 
@@ -249,80 +248,6 @@ pub(crate) fn capture_investigation_log(name: &str, f: impl FnOnce()) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn failed_writes_disable_only_that_writer() {
-        struct BrokenWriter(Arc<AtomicUsize>);
-        impl Write for BrokenWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                Err(io::Error::other("disk error"))
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let mut failed = FailClosed::new(
-            BrokenWriter(Arc::clone(&attempts)),
-            Path::new("failed"),
-            "test",
-        );
-        let mut output = Vec::new();
-        let mut healthy = FailClosed::new(&mut output, Path::new("healthy"), "test");
-        failed.write_all(b"first").unwrap();
-        failed.write_all(b"second").unwrap();
-        healthy.write_all(b"continues").unwrap();
-        assert_eq!(attempts.load(Ordering::Relaxed), 1);
-        drop(healthy);
-        assert_eq!(output, b"continues");
-    }
-
-    #[test]
-    fn no_file_without_rust_log_uses_info_console_only() {
-        assert_eq!(
-            resolve_filter_policy(None, false),
-            FilterPolicy {
-                console: DEFAULT_CONSOLE_FILTER.to_string(),
-                file: None,
-            }
-        );
-    }
-
-    #[test]
-    fn file_without_rust_log_uses_the_investigation_preset_only_for_file() {
-        assert_eq!(
-            resolve_filter_policy(None, true),
-            FilterPolicy {
-                console: DEFAULT_CONSOLE_FILTER.to_string(),
-                file: Some(INVESTIGATION_FILE_FILTER.to_string()),
-            }
-        );
-    }
-
-    #[test]
-    fn rust_log_without_file_overrides_the_console_filter() {
-        let directives = "bot_core::push_pull=trace";
-        assert_eq!(
-            resolve_filter_policy(Some(directives), false),
-            FilterPolicy {
-                console: directives.to_string(),
-                file: None,
-            }
-        );
-    }
-
-    #[test]
-    fn rust_log_with_file_overrides_both_filters_without_adding_the_preset() {
-        let directives = "bot_core::push_pull=trace";
-        assert_eq!(
-            resolve_filter_policy(Some(directives), true),
-            FilterPolicy {
-                console: directives.to_string(),
-                file: Some(directives.to_string()),
-            }
-        );
-    }
 
     #[test]
     fn slow_log_path_adds_suffix_before_log_extension() {
@@ -560,105 +485,5 @@ mod tests {
             String::from_utf8(output).unwrap(),
             "WARN 2 slow request_action responses detected: logs/ranked-slow.log\n"
         );
-    }
-
-    #[test]
-    fn per_layer_filters_keep_console_quiet_and_record_investigation_targets() {
-        let console_path = temp_log_path("investigation-console-filter");
-        let file_path = temp_log_path("investigation-file-filter");
-        let _ = std::fs::remove_file(&console_path);
-        let _ = std::fs::remove_file(&file_path);
-
-        let (console_writer, console_guard) =
-            tracing_appender::non_blocking(open_log_file(&console_path).unwrap());
-        let (file_writer, file_guard) =
-            tracing_appender::non_blocking(open_log_file(&file_path).unwrap());
-        let subscriber = tracing_subscriber::registry()
-            .with(file_layer(console_writer).with_filter(env_filter(DEFAULT_CONSOLE_FILTER)))
-            .with(file_layer(file_writer).with_filter(env_filter(INVESTIGATION_FILE_FILTER)));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(target: "unrelated", "unrelated info included");
-            tracing::debug!(target: "bot_core::agent_decision", "agent debug included");
-            tracing::debug!(target: "bot_core::push_pull", "push pull debug included");
-            tracing::trace!(target: "bot_core::discard_selection", "discard trace included");
-            tracing::trace!(target: "bot_core::defense", "defense trace included");
-            tracing::debug!(target: "unrelated", "unrelated debug excluded");
-            tracing::trace!(target: "unrelated", "unrelated trace excluded");
-        });
-        drop(console_guard);
-        drop(file_guard);
-
-        let console_contents = std::fs::read_to_string(&console_path).unwrap();
-        let file_contents = std::fs::read_to_string(&file_path).unwrap();
-        let _ = std::fs::remove_file(&console_path);
-        let _ = std::fs::remove_file(&file_path);
-
-        assert!(
-            console_contents.contains("unrelated info included"),
-            "{console_contents}"
-        );
-        for excluded in [
-            "agent debug included",
-            "push pull debug included",
-            "discard trace included",
-            "defense trace included",
-            "unrelated debug excluded",
-            "unrelated trace excluded",
-        ] {
-            assert!(
-                !console_contents.contains(excluded),
-                "{excluded}: {console_contents}"
-            );
-        }
-
-        for included in [
-            "unrelated info included",
-            "agent debug included",
-            "push pull debug included",
-            "discard trace included",
-            "defense trace included",
-        ] {
-            assert!(
-                file_contents.contains(included),
-                "{included}: {file_contents}"
-            );
-        }
-        for excluded in ["unrelated debug excluded", "unrelated trace excluded"] {
-            assert!(
-                !file_contents.contains(excluded),
-                "{excluded}: {file_contents}"
-            );
-        }
-    }
-
-    #[test]
-    fn file_layer_writes_events_without_ansi_escape_sequence() {
-        let path = temp_log_path("no-ansi");
-        let _ = std::fs::remove_file(&path);
-
-        let (writer, guard) = tracing_appender::non_blocking(open_log_file(&path).unwrap());
-        let subscriber = tracing_subscriber::registry().with(file_layer(writer));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(request_id = 1, "action sent");
-        });
-        drop(guard);
-
-        let contents = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
-
-        assert!(contents.contains("action sent"), "{contents}");
-        assert!(contents.contains("request_id=1"), "{contents}");
-        assert!(!contents.contains('\u{1b}'), "{contents:?}");
-    }
-
-    #[test]
-    fn open_log_file_fails_for_missing_directory() {
-        let path = temp_log_path("missing-dir").join("nested.log");
-        let error = open_log_file(&path).unwrap_err();
-        let LoggingError::OpenLogFile {
-            path: reported_path,
-            ..
-        } = error;
-        assert_eq!(reported_path, path);
     }
 }

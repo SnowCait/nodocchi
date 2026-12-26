@@ -105,9 +105,8 @@ mod tests {
             AgentKind::Normal,
         );
         output.start_in_directory(GAME, &base);
-        let folder = &base;
-        assert!(folder.join(format!("{GAME}.log")).exists());
-        assert!(!folder.join(format!("{GAME}-slow.log")).exists());
+        assert!(base.join(format!("{GAME}.log")).exists());
+        assert!(!base.join(format!("{GAME}-slow.log")).exists());
         let capture = output.capture().unwrap();
         capture.write_server_event(&format!(
             r#"{{"type":"start_game","id":0,"game_uuid":"{GAME}"}}"#
@@ -115,7 +114,7 @@ mod tests {
         capture.write_client_action(r#"{"type":"none","request_id":1}"#);
         capture.write_server_event(r#"{"type":"end_game","scores":[25000,25000,25000,25000]}"#);
         drop(output);
-        let text = std::fs::read_to_string(folder.join(format!("{GAME}-capture.jsonl"))).unwrap();
+        let text = std::fs::read_to_string(base.join(format!("{GAME}-capture.jsonl"))).unwrap();
         let records: Vec<_> = text
             .lines()
             .map(|line| CaptureRecord::from_json_line(line).unwrap())
@@ -136,8 +135,7 @@ mod tests {
     fn failed_normal_log_does_not_prevent_capture_and_capture_is_optional() {
         let base = temp_dir("log-failure");
         let _ = std::fs::remove_dir_all(&base);
-        let folder = &base;
-        std::fs::create_dir_all(folder.join(format!("{GAME}.log"))).unwrap();
+        std::fs::create_dir_all(base.join(format!("{GAME}.log"))).unwrap();
         let mut output = GameOutput::new(
             base.clone(),
             true,
@@ -150,8 +148,7 @@ mod tests {
             .unwrap()
             .write_server_event(r#"{"type":"validation_result","passed":true}"#);
         drop(output);
-        let contents =
-            std::fs::read_to_string(folder.join(format!("{GAME}-capture.jsonl"))).unwrap();
+        let contents = std::fs::read_to_string(base.join(format!("{GAME}-capture.jsonl"))).unwrap();
         assert_eq!(
             CaptureRecord::from_json_line(contents.trim())
                 .unwrap()
@@ -170,7 +167,7 @@ mod tests {
         output.start_in_directory(GAME, &base);
         assert!(output.capture().is_none());
         drop(output);
-        assert!(!folder.join(format!("{GAME}-capture.jsonl")).exists());
+        assert!(!base.join(format!("{GAME}-capture.jsonl")).exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -178,8 +175,7 @@ mod tests {
     fn failed_capture_does_not_prevent_log_and_invalid_paths_are_rejected() {
         let base = temp_dir("capture-failure");
         let _ = std::fs::remove_dir_all(&base);
-        let folder = &base;
-        std::fs::create_dir_all(folder.join(format!("{GAME}-capture.jsonl"))).unwrap();
+        std::fs::create_dir_all(base.join(format!("{GAME}-capture.jsonl"))).unwrap();
         let mut output = GameOutput::new(
             base.clone(),
             true,
@@ -189,7 +185,7 @@ mod tests {
         output.start_in_directory(GAME, &base);
         assert!(output.capture().is_none());
         drop(output);
-        assert!(folder.join(format!("{GAME}.log")).is_file());
+        assert!(base.join(format!("{GAME}.log")).is_file());
         assert!(!valid_game_uuid("../../path"));
         assert!(valid_game_uuid(GAME));
         std::fs::remove_dir_all(base).unwrap();
