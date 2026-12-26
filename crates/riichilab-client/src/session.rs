@@ -83,7 +83,7 @@ impl GameOutput {
 
     pub fn finish(&self) {
         if let Some(guard) = &self.log_guard {
-            guard.warn_if_slow_requests_recorded();
+            guard.warn_if_slow_requests_detected();
         }
     }
 }

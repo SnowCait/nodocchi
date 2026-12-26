@@ -47,7 +47,7 @@ pub struct LoggingGuard {
 }
 
 impl LoggingGuard {
-    pub fn warn_if_slow_requests_recorded(&self) {
+    pub fn warn_if_slow_requests_detected(&self) {
         let count = self.control.slow_request_count.load(Ordering::Relaxed);
         let _ = write_slow_request_completion_warning(
             &mut io::stderr().lock(),
@@ -312,7 +312,7 @@ fn write_slow_request_completion_warning(
     if count > 0 {
         writeln!(
             writer,
-            "WARN {count} slow request_action responses recorded: {}",
+            "WARN {count} slow request_action responses detected: {}",
             path.display()
         )?;
     }
@@ -673,7 +673,7 @@ mod tests {
 
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "WARN 2 slow request_action responses recorded: logs/ranked-slow.log\n"
+            "WARN 2 slow request_action responses detected: logs/ranked-slow.log\n"
         );
     }
 

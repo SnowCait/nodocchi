@@ -90,7 +90,7 @@ logs/YYYYMMDD/{game_uuid}-slow.log
 logs/YYYYMMDD/{game_uuid}-capture.jsonl
 ```
 
-slow log は slow request が初めて発生した時点で作成し、slow request がなければ作成しません。`slow request_action response` のみを記録し、investigation file filter や `RUST_LOG` に依存しません。正常終了までに slow request があった場合、件数と path を console へ WARN で通知します。
+slow log は slow request が初めて発生した時点で作成し、slow request がなければ作成しません。`slow request_action response` のみを記録し、investigation file filter や `RUST_LOG` に依存しません。正常終了までに slow request があった場合、検出件数と保存先の path を console へ WARN で通知します。件数は保存の成功を意味しません。
 
 日付 directory の作成や各 file の作成・書き込みに失敗しても対局は続行します。console に警告し、その対局中は失敗した出力への再試行を行いません。他の出力は続行します。`game_uuid` が欠落・不正な場合やローカル日付を取得できない場合も、警告して対局を続行します。
 ### 送受信 action の照合
