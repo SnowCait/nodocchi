@@ -25,7 +25,7 @@ const USAGE: &str =
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
-    seed: u64,
+    seed: Option<u64>,
     agents: [AgentKind; PLAYER_COUNT],
     log_dir: Option<PathBuf>,
 }
@@ -34,7 +34,7 @@ impl Options {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, Box<dyn Error>> {
         let mut args = args.into_iter();
         let mut options = Self {
-            seed: 0,
+            seed: None,
             agents: [AgentKind::Nodocchi; PLAYER_COUNT],
             log_dir: None,
         };
@@ -43,7 +43,7 @@ impl Options {
                 .next()
                 .ok_or_else(|| format!("missing value for {arg}"))?;
             match arg.as_str() {
-                "--seed" => options.seed = value.parse()?,
+                "--seed" => options.seed = Some(value.parse()?),
                 "--agents" => {
                     if value.split(',').any(|name| name.trim().is_empty()) {
                         return Err("--agents requires four non-empty agent names".into());
@@ -292,12 +292,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let options = Options::parse(args).inspect_err(|_| eprintln!("{USAGE}"))?;
+    let seed = options.seed.unwrap_or_else(rand::random);
+    eprintln!("seed={seed}");
     let mut outputs: Option<[BufWriter<File>; PLAYER_COUNT]> = if let Some(directory) =
         options.log_dir
     {
         fs::create_dir_all(&directory)?;
-        let decision_log =
-            File::create_new(directory.join(format!("{}-decisions.log", options.seed)))?;
+        let decision_log = File::create_new(directory.join(format!("{seed}-decisions.log")))?;
         let policy =
             client_logging::resolve_filter_policy(std::env::var("RUST_LOG").ok().as_deref(), true);
         tracing_subscriber::fmt()
@@ -310,10 +311,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             .map_err(|error| error.to_string())?;
         let files: Vec<_> = (0..PLAYER_COUNT)
             .map(|seat| {
-                File::create_new(
-                    directory.join(format!("{}-seat-{seat}-capture.jsonl", options.seed)),
-                )
-                .map(BufWriter::new)
+                File::create_new(directory.join(format!("{seed}-seat-{seat}-capture.jsonl")))
+                    .map(BufWriter::new)
             })
             .collect::<Result<_, _>>()?;
         Some(
@@ -325,7 +324,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         None
     };
 
-    let result = play_match(options.seed, options.agents, outputs.as_mut())?;
+    tracing::info!(seed, "starting local match");
+    let result = play_match(seed, options.agents, outputs.as_mut())?;
     if let Some(outputs) = &mut outputs {
         for output in outputs {
             output.flush()?;
@@ -334,7 +334,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     println!(
         "{}",
         json!({
-            "seed": options.seed,
+            "seed": seed,
             "agents": options.agents.map(|agent| agent.to_string()),
             "scores": result.scores,
             "ranks": result.ranks,
@@ -351,9 +351,14 @@ mod tests {
 
     #[test]
     fn default_and_explicit_seat_assignments() {
+        let defaults = Options::parse([]).unwrap();
+        assert_eq!(defaults.seed, None);
+        assert_eq!(defaults.agents, [AgentKind::Nodocchi; PLAYER_COUNT]);
         assert_eq!(
-            Options::parse([]).unwrap().agents,
-            [AgentKind::Nodocchi; PLAYER_COUNT]
+            Options::parse(["--seed", "0"].map(str::to_owned))
+                .unwrap()
+                .seed,
+            Some(0)
         );
         let options = Options::parse(
             [
@@ -365,7 +370,7 @@ mod tests {
             .map(str::to_owned),
         )
         .unwrap();
-        assert_eq!(options.seed, 42);
+        assert_eq!(options.seed, Some(42));
         assert_eq!(
             options.agents,
             [
