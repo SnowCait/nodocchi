@@ -6539,13 +6539,44 @@ mod tests {
     #[test]
     fn isolated_value_honor_order_follows_round_and_seat() {
         // 同じ形・受け入れで比べられる孤立字牌を、実際の通常評価から作る。
+        use ValueHonorKind::{RoundWind, SeatWind};
         let tiles = ids_of(&[
-            "3m", "4m", "5m", "3p", "4p", "6p", "7p", "2s", "2s", "5s", "E", "S", "W", "C",
+            "3m", "4m", "5m", "3p", "4p", "6p", "7p", "2s", "2s", "P", "E", "S", "W", "C",
         ]);
         for (round, seat, expected) in [
-            ("E", "S", ["W", "E", "C", "S"]),
-            ("E", "E", ["W", "S", "C", "E"]),
-            ("S", "E", ["W", "S", "C", "E"]),
+            (
+                "E",
+                "S",
+                [
+                    ("W", NoValueHonor),
+                    ("E", RoundWind),
+                    ("P", Single),
+                    ("C", Single),
+                    ("S", SeatWind),
+                ],
+            ),
+            (
+                "E",
+                "E",
+                [
+                    ("W", NoValueHonor),
+                    ("S", NoValueHonor),
+                    ("P", Single),
+                    ("C", Single),
+                    ("E", DoubleWind),
+                ],
+            ),
+            (
+                "S",
+                "E",
+                [
+                    ("W", NoValueHonor),
+                    ("S", RoundWind),
+                    ("P", Single),
+                    ("C", Single),
+                    ("E", SeatWind),
+                ],
+            ),
         ] {
             let evaluations = evaluate_discards_from_tiles_with_context(
                 &tiles,
@@ -6553,23 +6584,39 @@ mod tests {
                 Some(tile(round)),
                 Some(tile(seat)),
             );
-            for (i, earlier) in expected.iter().enumerate() {
-                let earlier = discard_evaluation(&evaluations, tile(earlier));
+            for (i, &(name, earlier_kind)) in expected.iter().enumerate() {
+                let earlier = discard_evaluation(&evaluations, tile(name));
                 assert!(earlier.min_shanten_after_discard() >= 2);
                 assert!(earlier.discards_isolated_tile);
-                for later in &expected[i + 1..] {
+                assert_eq!(earlier.discarded_dora_count, 0);
+                assert_eq!(
+                    earlier.discarded_value_honor, earlier_kind,
+                    "{round}場{seat}家: {name}"
+                );
+                for &(later, later_kind) in &expected[i + 1..] {
                     let later = discard_evaluation(&evaluations, tile(later));
-                    // 東場親の W・S はともに客風で、従来の完全同順位を保つ。
-                    let comparison = compare_discard_evaluations(earlier, later);
-                    if earlier.discarded_value_honor == later.discarded_value_honor {
-                        assert_eq!(comparison.reason, DiscardComparisonReason::StableOrder);
+                    // 客風同士・三元牌同士は入力順を維持し、異なる順位では仕様の順に切る。
+                    // 期待値はテストケースの役牌種別のみで決定する。
+                    let tied = earlier_kind == later_kind;
+                    let reason = if tied {
+                        DiscardComparisonReason::StableOrder
                     } else {
-                        assert!(comparison.candidate_is_better);
-                        assert_eq!(comparison.reason, DiscardComparisonReason::ValueHonor);
-                        let reverse = compare_discard_evaluations(later, earlier);
-                        assert!(!reverse.candidate_is_better);
-                        assert_eq!(reverse.reason, DiscardComparisonReason::ValueHonor);
-                    }
+                        DiscardComparisonReason::ValueHonor
+                    };
+                    assert_eq!(
+                        compare_discard_evaluations(earlier, later),
+                        DiscardComparison {
+                            candidate_is_better: !tied,
+                            reason,
+                        }
+                    );
+                    assert_eq!(
+                        compare_discard_evaluations(later, earlier),
+                        DiscardComparison {
+                            candidate_is_better: false,
+                            reason,
+                        }
+                    );
                 }
             }
         }
@@ -6578,23 +6625,34 @@ mod tests {
     #[test]
     fn isolated_value_honor_order_only_breaks_existing_ties() {
         let candidate = |index, kind, shanten, remaining, isolated, dora| {
-            isolated_axis_candidate(index, shanten, remaining, isolated, dora, kind, false)
+            // 1種類の受け入れ残枚数は最大4枚。非孤立字牌は対子からの打牌とする。
+            let mut evaluation =
+                evaluation_with_value_honor(shanten, remaining, 1, dora, kind, false);
+            evaluation.discard = TileType::new(index).unwrap();
+            evaluation.count_before_discard = if isolated { 1 } else { 2 };
+            evaluation.discards_isolated_tile = isolated;
+            evaluation
         };
         use ValueHonorKind::{RoundWind, SeatWind};
-        let round = candidate(27, RoundWind, 2, 10, true, 0);
-        let seat = candidate(28, SeatWind, 2, 11, true, 0);
-        let better_acceptance = compare_discard_evaluations(&seat, &round);
-        assert!(better_acceptance.candidate_is_better);
+        let round = candidate(27, RoundWind, 2, 3, true, 0);
+        let seat = candidate(28, SeatWind, 2, 4, true, 0);
         assert_eq!(
-            better_acceptance.reason,
-            DiscardComparisonReason::AcceptanceRemaining
+            compare_discard_evaluations(&seat, &round),
+            DiscardComparison {
+                candidate_is_better: true,
+                reason: DiscardComparisonReason::AcceptanceRemaining,
+            }
         );
         for (shanten, isolated, dora) in [(0, true, 0), (1, true, 0), (2, false, 0), (2, true, 1)] {
-            let round = candidate(27, RoundWind, shanten, 10, isolated, dora);
-            let seat = candidate(28, SeatWind, shanten, 10, isolated, dora);
+            let round = candidate(27, RoundWind, shanten, 3, isolated, dora);
+            let seat = candidate(28, SeatWind, shanten, 3, isolated, dora);
             assert_eq!(
-                compare_discard_evaluations(&round, &seat).reason,
-                DiscardComparisonReason::StableOrder
+                compare_discard_evaluations(&round, &seat),
+                DiscardComparison::STABLE_ORDER
+            );
+            assert_eq!(
+                compare_discard_evaluations(&seat, &round),
+                DiscardComparison::STABLE_ORDER
             );
         }
     }
