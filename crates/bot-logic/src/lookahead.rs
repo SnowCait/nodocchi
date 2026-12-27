@@ -3680,14 +3680,8 @@ mod tests {
             expected_next_discard(situation, discard, drawn_tile).as_ref(),
         );
 
-        // 役牌は牌種と場風・自風だけで決まるので、赤5の曖昧さとは無関係に必ず反映される。
-        assert_eq!(
-            next.discarded_value_honor.count(),
-            u8::from(
-                next.discard
-                    .is_value_honor(situation.round_wind, situation.seat_wind)
-            ),
-        );
+        // この枝では自風 S を残して客風 W を切る。通常評価と同様に役牌種別は None。
+        assert_eq!(next.discarded_value_honor, crate::ValueHonorKind::None);
     }
 
     #[test]
