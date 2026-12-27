@@ -13,6 +13,27 @@ use crate::shanten::{EffectiveShanten, FixedMeldCount};
 use crate::tile::{TileId, TileType, count_indicated_dora};
 use crate::tile_counts::TileCounts;
 
+/// 自分にとっての役牌の種類。多向聴の孤立字牌では列挙順が切りやすい順になる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValueHonorKind {
+    None,
+    RoundWind,
+    /// 三元牌、または片方の風が不明で区別できない一翻役牌。
+    Single,
+    SeatWind,
+    DoubleWind,
+}
+
+impl ValueHonorKind {
+    pub fn count(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::DoubleWind => 2,
+            Self::RoundWind | Self::Single | Self::SeatWind => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscardEvaluation {
     pub discard: TileType,
@@ -26,7 +47,7 @@ pub struct DiscardEvaluation {
     pub shape_penalty: i16,
     pub floating_tile_value: i16,
     pub discarded_dora_count: u8,
-    pub discarded_value_honor_count: u8,
+    pub discarded_value_honor: ValueHonorKind,
     pub discards_red_five: bool,
     /// この打牌が純粋な手牌構造上の孤立単騎牌を切るかどうか。判定は手牌構造だけに基づき、
     /// visible tiles や特殊牌情報の影響を受けない。[`floating_tile_value_breakdown_for_discard`]
@@ -68,7 +89,7 @@ impl DiscardEvaluation {
             shape_penalty: self.shape_penalty,
             floating_tile_value: self.floating_tile_value,
             discarded_dora_count: self.discarded_dora_count,
-            discarded_value_honor_count: self.discarded_value_honor_count,
+            discarded_value_honor: self.discarded_value_honor,
             discards_red_five: self.discards_red_five,
             discards_isolated_tile: self.discards_isolated_tile,
             standard_iishanten_shape_after_discard: self.standard_iishanten_shape_after_discard,
@@ -91,7 +112,7 @@ pub(crate) struct DiscardEvaluationView<'a> {
     pub shape_penalty: i16,
     pub floating_tile_value: i16,
     pub discarded_dora_count: u8,
-    pub discarded_value_honor_count: u8,
+    pub discarded_value_honor: ValueHonorKind,
     pub discards_red_five: bool,
     pub discards_isolated_tile: bool,
     pub standard_iishanten_shape_after_discard: IishantenShape,
@@ -115,7 +136,7 @@ impl DiscardEvaluationView<'_> {
         Self {
             shape_penalty: decoration.shape_penalty,
             discarded_dora_count: decoration.discarded_dora_count,
-            discarded_value_honor_count: decoration.discarded_value_honor_count,
+            discarded_value_honor: decoration.discarded_value_honor,
             discards_red_five: decoration.discards_red_five,
             ..self
         }
@@ -138,7 +159,7 @@ impl DiscardEvaluationView<'_> {
             shape_penalty: self.shape_penalty,
             floating_tile_value: self.floating_tile_value,
             discarded_dora_count: self.discarded_dora_count,
-            discarded_value_honor_count: self.discarded_value_honor_count,
+            discarded_value_honor: self.discarded_value_honor,
             discards_red_five: self.discards_red_five,
             discards_isolated_tile: self.discards_isolated_tile,
             standard_iishanten_shape_after_discard: self.standard_iishanten_shape_after_discard,
@@ -960,10 +981,11 @@ pub(crate) fn compare_discard_from_acceptance(
         });
     }
 
-    if candidate.discarded_value_honor_count != current_best.discarded_value_honor_count {
+    let candidate_honor = value_honor_comparison_key(candidate);
+    let best_honor = value_honor_comparison_key(current_best);
+    if candidate_honor != best_honor {
         return Some(DiscardComparison {
-            candidate_is_better: candidate.discarded_value_honor_count
-                < current_best.discarded_value_honor_count,
+            candidate_is_better: candidate_honor < best_honor,
             reason: DiscardComparisonReason::ValueHonor,
         });
     }
@@ -972,6 +994,21 @@ pub(crate) fn compare_discard_from_acceptance(
         candidate_is_better: !candidate.discards_red_five && current_best.discards_red_five,
         reason: DiscardComparisonReason::RedFive,
     })
+}
+
+// 既存の役牌数を優先し、先行軸で揃った多向聴の非ドラ孤立字牌同士だけ役牌の種類を比較する。
+// それ以外は従来の役牌数で決まり、牌種の順位で一向聴やテンパイの選択を変えない。
+fn value_honor_comparison_key(
+    evaluation: &DiscardEvaluationView<'_>,
+) -> (u8, Option<ValueHonorKind>) {
+    let kind = evaluation.discarded_value_honor;
+    (
+        kind.count(),
+        (evaluation.min_shanten_after_discard() >= 2
+            && isolated_tile_priority_eligible(evaluation)
+            && evaluation.discard.is_honor())
+        .then_some(kind),
+    )
 }
 
 // 候補単独で「孤立牌の優先対象」かどうかを判定する。手牌構造上の孤立牌
@@ -1463,17 +1500,28 @@ pub fn diagnose_discard_evaluations_with_fixed_melds_and_tenpai_wait(
     )
 }
 
-fn value_honor_count(
+fn value_honor_kind(
     tile: TileType,
     round_wind: Option<TileType>,
     seat_wind: Option<TileType>,
-) -> u8 {
-    let mut count = u8::from(tile.is_dragon());
-    if tile.is_wind() {
-        count += u8::from(round_wind == Some(tile));
-        count += u8::from(seat_wind == Some(tile));
+) -> ValueHonorKind {
+    if tile.is_dragon() {
+        return ValueHonorKind::Single;
     }
-    count
+    if !tile.is_wind() {
+        return ValueHonorKind::None;
+    }
+    match (round_wind, seat_wind) {
+        (Some(round), Some(seat)) => match (round == tile, seat == tile) {
+            (true, true) => ValueHonorKind::DoubleWind,
+            (true, false) => ValueHonorKind::RoundWind,
+            (false, true) => ValueHonorKind::SeatWind,
+            (false, false) => ValueHonorKind::None,
+        },
+        // 不足している風を推測せず、従来の役牌数による比較を維持する。
+        _ if round_wind == Some(tile) || seat_wind == Some(tile) => ValueHonorKind::Single,
+        _ => ValueHonorKind::None,
+    }
 }
 
 // 打牌候補ごとの受け入れ計算で使う seen 牌の扱い。
@@ -1593,7 +1641,7 @@ pub(crate) fn evaluate_discards_with_seen(
             ),
             floating_tile_value: floating.value,
             discarded_dora_count: 0,
-            discarded_value_honor_count: 0,
+            discarded_value_honor: ValueHonorKind::None,
             discards_red_five: false,
             discards_isolated_tile: floating.is_isolated,
             standard_iishanten_shape_after_discard,
@@ -1864,7 +1912,7 @@ pub(crate) struct DecorationContext<'a> {
 pub(crate) struct DiscardDecoration {
     pub shape_penalty: i16,
     pub discarded_dora_count: u8,
-    pub discarded_value_honor_count: u8,
+    pub discarded_value_honor: ValueHonorKind,
     pub discards_red_five: bool,
 }
 
@@ -1890,7 +1938,7 @@ pub(crate) fn discard_decoration(
         // 通常ドラは牌種だけで決まるため、物理牌が分からなくても必ず反映する。
         discarded_dora_count: count_indicated_dora(evaluation.discard, context.dora_indicators)
             + u8::from(discards_red_five),
-        discarded_value_honor_count: value_honor_count(
+        discarded_value_honor: value_honor_kind(
             evaluation.discard,
             context.round_wind,
             context.seat_wind,
@@ -1949,7 +1997,7 @@ pub(crate) fn decorate_evaluations(
         let decoration = discard_decoration(&evaluation.view(), counts, context);
         evaluation.shape_penalty = decoration.shape_penalty;
         evaluation.discarded_dora_count = decoration.discarded_dora_count;
-        evaluation.discarded_value_honor_count = decoration.discarded_value_honor_count;
+        evaluation.discarded_value_honor = decoration.discarded_value_honor;
         evaluation.discards_red_five = decoration.discards_red_five;
     }
 }
@@ -2675,6 +2723,7 @@ mod tests {
         calculate_acceptance_with_fixed_melds_and_visible_tiles,
     };
     use crate::shanten::{Shanten, standard_shanten_with_fixed_melds};
+    use ValueHonorKind::{DoubleWind, None as NoValueHonor, Single};
 
     fn tile(s: &str) -> TileType {
         TileType::from_mjai_type_str(s).unwrap()
@@ -2969,7 +3018,7 @@ mod tests {
         dora: u8,
         red: bool,
     ) -> DiscardEvaluation {
-        evaluation_with_value_honor(min, remaining, type_count, dora, 0, red)
+        evaluation_with_value_honor(min, remaining, type_count, dora, NoValueHonor, red)
     }
 
     fn evaluation_with_value_honor(
@@ -2977,7 +3026,7 @@ mod tests {
         remaining: u8,
         type_count: usize,
         dora: u8,
-        value_honor: u8,
+        value_honor: ValueHonorKind,
         red: bool,
     ) -> DiscardEvaluation {
         evaluation_with_shape_penalty(min, remaining, type_count, 0, dora, value_honor, red)
@@ -2989,7 +3038,7 @@ mod tests {
         type_count: usize,
         shape_penalty: i16,
         dora: u8,
-        value_honor: u8,
+        value_honor: ValueHonorKind,
         red: bool,
     ) -> DiscardEvaluation {
         let tiles: Vec<EffectiveAcceptanceTile> = (0..type_count)
@@ -3011,7 +3060,7 @@ mod tests {
             shape_penalty,
             floating_tile_value: 0,
             discarded_dora_count: dora,
-            discarded_value_honor_count: value_honor,
+            discarded_value_honor: value_honor,
             discards_red_five: red,
             discards_isolated_tile: false,
             standard_iishanten_shape_after_discard: IishantenShape::Unknown,
@@ -3033,8 +3082,15 @@ mod tests {
         shape_penalty: i16,
         shape: IishantenShape,
     ) -> DiscardEvaluation {
-        let mut evaluation =
-            evaluation_with_shape_penalty(1, remaining, type_count, shape_penalty, 0, 0, false);
+        let mut evaluation = evaluation_with_shape_penalty(
+            1,
+            remaining,
+            type_count,
+            shape_penalty,
+            0,
+            NoValueHonor,
+            false,
+        );
         evaluation.standard_iishanten_shape_after_discard = shape;
         evaluation
     }
@@ -3111,47 +3167,65 @@ mod tests {
     }
 
     #[test]
-    fn value_honor_count_for_dragons() {
-        assert_eq!(value_honor_count(tile("P"), None, None), 1);
-        assert_eq!(value_honor_count(tile("F"), None, None), 1);
-        assert_eq!(value_honor_count(tile("C"), None, None), 1);
-    }
-
-    #[test]
-    fn value_honor_count_for_round_and_seat_winds() {
-        assert_eq!(value_honor_count(tile("E"), Some(tile("E")), None), 1);
-        assert_eq!(value_honor_count(tile("E"), None, Some(tile("E"))), 1);
+    fn value_honor_kind_distinguishes_round_and_seat_winds() {
+        use ValueHonorKind::*;
+        for (name, expected) in [
+            ("E", RoundWind),
+            ("S", SeatWind),
+            ("W", None),
+            ("N", None),
+            ("P", Single),
+            ("F", Single),
+            ("C", Single),
+            ("1m", None),
+        ] {
+            assert_eq!(
+                value_honor_kind(tile(name), Some(tile("E")), Some(tile("S"))),
+                expected
+            );
+        }
         assert_eq!(
-            value_honor_count(tile("E"), Some(tile("E")), Some(tile("E"))),
-            2
-        );
-    }
-
-    #[test]
-    fn value_honor_count_for_guest_and_number_tiles() {
-        assert_eq!(
-            value_honor_count(tile("W"), Some(tile("E")), Some(tile("S"))),
-            0
+            value_honor_kind(tile("E"), Some(tile("E")), Some(tile("E"))),
+            DoubleWind
         );
         assert_eq!(
-            value_honor_count(tile("1m"), Some(tile("E")), Some(tile("S"))),
-            0
+            value_honor_kind(tile("E"), Some(tile("S")), Some(tile("E"))),
+            SeatWind
         );
-        assert_eq!(value_honor_count(tile("E"), None, None), 0);
+        assert_eq!(
+            value_honor_kind(tile("E"), Some(tile("E")), Option::None),
+            Single
+        );
+        assert_eq!(
+            value_honor_kind(tile("E"), Option::None, Some(tile("E"))),
+            Single
+        );
+        assert_eq!(
+            value_honor_kind(tile("E"), Option::None, Option::None),
+            None
+        );
+        assert_eq!(
+            value_honor_kind(tile("P"), Option::None, Option::None),
+            Single
+        );
+        assert_eq!(
+            [None, RoundWind, Single, SeatWind, DoubleWind].map(ValueHonorKind::count),
+            [0, 1, 1, 1, 2]
+        );
     }
 
     #[test]
     fn value_honor_tiebreak_prefers_keeping_value_honor() {
-        let keep_honor = evaluation_with_value_honor(1, 10, 2, 0, 0, false);
-        let discard_honor = evaluation_with_value_honor(1, 10, 2, 0, 1, false);
+        let keep_honor = evaluation_with_value_honor(1, 10, 2, 0, NoValueHonor, false);
+        let discard_honor = evaluation_with_value_honor(1, 10, 2, 0, Single, false);
         assert!(is_better_discard(&keep_honor, &discard_honor));
         assert!(!is_better_discard(&discard_honor, &keep_honor));
     }
 
     #[test]
     fn value_honor_tiebreak_outranks_red_five() {
-        let keep_honor_discards_red = evaluation_with_value_honor(1, 10, 2, 0, 0, true);
-        let discard_honor_keeps_red = evaluation_with_value_honor(1, 10, 2, 0, 1, false);
+        let keep_honor_discards_red = evaluation_with_value_honor(1, 10, 2, 0, NoValueHonor, true);
+        let discard_honor_keeps_red = evaluation_with_value_honor(1, 10, 2, 0, Single, false);
         assert!(is_better_discard(
             &keep_honor_discards_red,
             &discard_honor_keeps_red
@@ -3160,8 +3234,9 @@ mod tests {
 
     #[test]
     fn dora_tiebreak_outranks_value_honor() {
-        let keep_dora_discards_honor = evaluation_with_value_honor(1, 10, 2, 0, 1, false);
-        let discard_dora_keeps_honor = evaluation_with_value_honor(1, 10, 2, 1, 0, false);
+        let keep_dora_discards_honor = evaluation_with_value_honor(1, 10, 2, 0, Single, false);
+        let discard_dora_keeps_honor =
+            evaluation_with_value_honor(1, 10, 2, 1, NoValueHonor, false);
         assert!(is_better_discard(
             &keep_dora_discards_honor,
             &discard_dora_keeps_honor
@@ -3170,14 +3245,14 @@ mod tests {
 
     #[test]
     fn double_wind_is_harder_to_discard_than_single_value_honor() {
-        let single_honor = evaluation_with_value_honor(1, 10, 2, 0, 1, false);
-        let double_wind = evaluation_with_value_honor(1, 10, 2, 0, 2, false);
+        let single_honor = evaluation_with_value_honor(1, 10, 2, 0, Single, false);
+        let double_wind = evaluation_with_value_honor(1, 10, 2, 0, DoubleWind, false);
         assert!(is_better_discard(&single_honor, &double_wind));
         assert!(!is_better_discard(&double_wind, &single_honor));
     }
 
     #[test]
-    fn with_context_sets_value_honor_count() {
+    fn with_context_sets_value_honor_kind() {
         // 123m 456m 789m 123p + 中(浮き) 1p(浮き)
         let tiles = ids(&[0, 4, 8, 12, 17, 20, 24, 28, 32, 36, 40, 44, 132, 37]);
         let evaluations = evaluate_discards_from_tiles_with_context(
@@ -3190,12 +3265,12 @@ mod tests {
             .iter()
             .find(|evaluation| evaluation.discard == tile("C"))
             .unwrap();
-        assert_eq!(dragon.discarded_value_honor_count, 1);
+        assert_eq!(dragon.discarded_value_honor, Single);
         let number = evaluations
             .iter()
             .find(|evaluation| evaluation.discard == tile("1m"))
             .unwrap();
-        assert_eq!(number.discarded_value_honor_count, 0);
+        assert_eq!(number.discarded_value_honor, NoValueHonor);
     }
 
     #[test]
@@ -3207,25 +3282,25 @@ mod tests {
             .iter()
             .find(|evaluation| evaluation.discard == tile("C"))
             .unwrap();
-        assert_eq!(dragon.discarded_value_honor_count, 1);
+        assert_eq!(dragon.discarded_value_honor, Single);
         let wind = evaluations
             .iter()
             .find(|evaluation| evaluation.discard == tile("E"))
             .unwrap();
-        assert_eq!(wind.discarded_value_honor_count, 0);
+        assert_eq!(wind.discarded_value_honor, NoValueHonor);
     }
 
     #[test]
     fn shanten_outranks_value_honor_tiebreak() {
-        let low_shanten_honor = evaluation_with_value_honor(0, 4, 1, 0, 1, false);
-        let high_shanten_keep = evaluation_with_value_honor(1, 40, 5, 0, 0, false);
+        let low_shanten_honor = evaluation_with_value_honor(0, 4, 1, 0, Single, false);
+        let high_shanten_keep = evaluation_with_value_honor(1, 40, 5, 0, NoValueHonor, false);
         assert!(is_better_discard(&low_shanten_honor, &high_shanten_keep));
     }
 
     #[test]
     fn acceptance_remaining_outranks_value_honor_tiebreak() {
-        let more_remaining_honor = evaluation_with_value_honor(1, 20, 1, 0, 1, false);
-        let less_remaining_keep = evaluation_with_value_honor(1, 10, 1, 0, 0, false);
+        let more_remaining_honor = evaluation_with_value_honor(1, 20, 1, 0, Single, false);
+        let less_remaining_keep = evaluation_with_value_honor(1, 10, 1, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &more_remaining_honor,
             &less_remaining_keep
@@ -3234,8 +3309,8 @@ mod tests {
 
     #[test]
     fn acceptance_types_outrank_value_honor_tiebreak() {
-        let more_types_honor = evaluation_with_value_honor(1, 10, 3, 0, 1, false);
-        let fewer_types_keep = evaluation_with_value_honor(1, 10, 2, 0, 0, false);
+        let more_types_honor = evaluation_with_value_honor(1, 10, 3, 0, Single, false);
+        let fewer_types_keep = evaluation_with_value_honor(1, 10, 2, 0, NoValueHonor, false);
         assert!(is_better_discard(&more_types_honor, &fewer_types_keep));
     }
 
@@ -3247,7 +3322,7 @@ mod tests {
         let selected =
             select_best_discard_from_tiles_with_context(&tiles, &[], None, None).unwrap();
         assert_eq!(selected.discard, tile("N"));
-        assert_eq!(selected.discarded_value_honor_count, 0);
+        assert_eq!(selected.discarded_value_honor, NoValueHonor);
         assert_eq!(selected.min_shanten_after_discard(), 0);
     }
 
@@ -3263,7 +3338,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(selected.discard, tile("C"));
-        assert_eq!(selected.discarded_value_honor_count, 1);
+        assert_eq!(selected.discarded_value_honor, Single);
     }
 
     #[test]
@@ -3280,7 +3355,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(selected.discard, tile("C"));
-        assert_eq!(selected.discarded_value_honor_count, 1);
+        assert_eq!(selected.discarded_value_honor, Single);
     }
 
     #[test]
@@ -3877,22 +3952,28 @@ mod tests {
 
     #[test]
     fn lower_shape_penalty_does_not_override_shanten_or_acceptance() {
-        let low_penalty_worse_shanten = evaluation_with_shape_penalty(1, 40, 5, 0, 0, 0, false);
-        let high_penalty_better_shanten = evaluation_with_shape_penalty(0, 4, 1, 40, 0, 0, false);
+        let low_penalty_worse_shanten =
+            evaluation_with_shape_penalty(1, 40, 5, 0, 0, NoValueHonor, false);
+        let high_penalty_better_shanten =
+            evaluation_with_shape_penalty(0, 4, 1, 40, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &high_penalty_better_shanten,
             &low_penalty_worse_shanten
         ));
 
-        let low_penalty_less_remaining = evaluation_with_shape_penalty(1, 10, 1, 0, 0, 0, false);
-        let high_penalty_more_remaining = evaluation_with_shape_penalty(1, 20, 1, 40, 0, 0, false);
+        let low_penalty_less_remaining =
+            evaluation_with_shape_penalty(1, 10, 1, 0, 0, NoValueHonor, false);
+        let high_penalty_more_remaining =
+            evaluation_with_shape_penalty(1, 20, 1, 40, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &high_penalty_more_remaining,
             &low_penalty_less_remaining
         ));
 
-        let low_penalty_fewer_types = evaluation_with_shape_penalty(1, 10, 2, 0, 0, 0, false);
-        let high_penalty_more_types = evaluation_with_shape_penalty(1, 10, 3, 40, 0, 0, false);
+        let low_penalty_fewer_types =
+            evaluation_with_shape_penalty(1, 10, 2, 0, 0, NoValueHonor, false);
+        let high_penalty_more_types =
+            evaluation_with_shape_penalty(1, 10, 3, 40, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &high_penalty_more_types,
             &low_penalty_fewer_types
@@ -3917,16 +3998,18 @@ mod tests {
 
     #[test]
     fn shape_penalty_tiebreak_prefers_lower_penalty() {
-        let low = evaluation_with_shape_penalty(1, 10, 2, 3, 0, 0, false);
-        let high = evaluation_with_shape_penalty(1, 10, 2, 40, 0, 0, false);
+        let low = evaluation_with_shape_penalty(1, 10, 2, 3, 0, NoValueHonor, false);
+        let high = evaluation_with_shape_penalty(1, 10, 2, 40, 0, NoValueHonor, false);
         assert!(is_better_discard(&low, &high));
         assert!(!is_better_discard(&high, &low));
     }
 
     #[test]
     fn shanten_outranks_shape_penalty_tiebreak() {
-        let low_shanten_high_penalty = evaluation_with_shape_penalty(0, 4, 1, 40, 0, 0, false);
-        let high_shanten_low_penalty = evaluation_with_shape_penalty(1, 40, 5, 0, 0, 0, false);
+        let low_shanten_high_penalty =
+            evaluation_with_shape_penalty(0, 4, 1, 40, 0, NoValueHonor, false);
+        let high_shanten_low_penalty =
+            evaluation_with_shape_penalty(1, 40, 5, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &low_shanten_high_penalty,
             &high_shanten_low_penalty
@@ -3935,8 +4018,10 @@ mod tests {
 
     #[test]
     fn acceptance_remaining_outranks_shape_penalty_tiebreak() {
-        let more_remaining_high_penalty = evaluation_with_shape_penalty(1, 20, 1, 40, 0, 0, false);
-        let less_remaining_low_penalty = evaluation_with_shape_penalty(1, 10, 1, 0, 0, 0, false);
+        let more_remaining_high_penalty =
+            evaluation_with_shape_penalty(1, 20, 1, 40, 0, NoValueHonor, false);
+        let less_remaining_low_penalty =
+            evaluation_with_shape_penalty(1, 10, 1, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &more_remaining_high_penalty,
             &less_remaining_low_penalty
@@ -3945,8 +4030,10 @@ mod tests {
 
     #[test]
     fn acceptance_types_outrank_shape_penalty_tiebreak() {
-        let more_types_high_penalty = evaluation_with_shape_penalty(1, 10, 3, 40, 0, 0, false);
-        let fewer_types_low_penalty = evaluation_with_shape_penalty(1, 10, 2, 0, 0, 0, false);
+        let more_types_high_penalty =
+            evaluation_with_shape_penalty(1, 10, 3, 40, 0, NoValueHonor, false);
+        let fewer_types_low_penalty =
+            evaluation_with_shape_penalty(1, 10, 2, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &more_types_high_penalty,
             &fewer_types_low_penalty
@@ -3955,8 +4042,10 @@ mod tests {
 
     #[test]
     fn shape_penalty_outranks_dora_tiebreak() {
-        let low_penalty_discards_dora = evaluation_with_shape_penalty(1, 10, 2, 0, 1, 0, false);
-        let high_penalty_keeps_dora = evaluation_with_shape_penalty(1, 10, 2, 33, 0, 0, false);
+        let low_penalty_discards_dora =
+            evaluation_with_shape_penalty(1, 10, 2, 0, 1, NoValueHonor, false);
+        let high_penalty_keeps_dora =
+            evaluation_with_shape_penalty(1, 10, 2, 33, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &low_penalty_discards_dora,
             &high_penalty_keeps_dora
@@ -3965,8 +4054,10 @@ mod tests {
 
     #[test]
     fn shape_penalty_outranks_value_honor_tiebreak() {
-        let low_penalty_discards_honor = evaluation_with_shape_penalty(1, 10, 2, 0, 0, 1, false);
-        let high_penalty_keeps_honor = evaluation_with_shape_penalty(1, 10, 2, 33, 0, 0, false);
+        let low_penalty_discards_honor =
+            evaluation_with_shape_penalty(1, 10, 2, 0, 0, Single, false);
+        let high_penalty_keeps_honor =
+            evaluation_with_shape_penalty(1, 10, 2, 33, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &low_penalty_discards_honor,
             &high_penalty_keeps_honor
@@ -3975,8 +4066,10 @@ mod tests {
 
     #[test]
     fn shape_penalty_outranks_red_five_tiebreak() {
-        let low_penalty_discards_red = evaluation_with_shape_penalty(1, 10, 2, 0, 0, 0, true);
-        let high_penalty_keeps_red = evaluation_with_shape_penalty(1, 10, 2, 33, 0, 0, false);
+        let low_penalty_discards_red =
+            evaluation_with_shape_penalty(1, 10, 2, 0, 0, NoValueHonor, true);
+        let high_penalty_keeps_red =
+            evaluation_with_shape_penalty(1, 10, 2, 33, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &low_penalty_discards_red,
             &high_penalty_keeps_red
@@ -3985,26 +4078,30 @@ mod tests {
 
     #[test]
     fn tiebreak_prefers_isolated_over_breaking_ryanmen() {
-        let isolated = evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, 0, false);
+        let isolated =
+            evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, NoValueHonor, false);
         let breaks_ryanmen =
-            evaluation_with_shape_penalty(1, 10, 2, ryanmen_penalty(), 0, 0, false);
+            evaluation_with_shape_penalty(1, 10, 2, ryanmen_penalty(), 0, NoValueHonor, false);
         assert!(is_better_discard(&isolated, &breaks_ryanmen));
         assert!(!is_better_discard(&breaks_ryanmen, &isolated));
     }
 
     #[test]
     fn tiebreak_prefers_isolated_over_breaking_sequence() {
-        let isolated = evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, 0, false);
+        let isolated =
+            evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, NoValueHonor, false);
         let breaks_sequence =
-            evaluation_with_shape_penalty(1, 10, 2, sequence_penalty(), 0, 0, false);
+            evaluation_with_shape_penalty(1, 10, 2, sequence_penalty(), 0, NoValueHonor, false);
         assert!(is_better_discard(&isolated, &breaks_sequence));
         assert!(!is_better_discard(&breaks_sequence, &isolated));
     }
 
     #[test]
     fn tiebreak_prefers_isolated_over_breaking_pair() {
-        let isolated = evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, 0, false);
-        let breaks_pair = evaluation_with_shape_penalty(1, 10, 2, pair_penalty(), 0, 0, false);
+        let isolated =
+            evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, NoValueHonor, false);
+        let breaks_pair =
+            evaluation_with_shape_penalty(1, 10, 2, pair_penalty(), 0, NoValueHonor, false);
         assert!(is_better_discard(&isolated, &breaks_pair));
         assert!(!is_better_discard(&breaks_pair, &isolated));
     }
@@ -4076,8 +4173,15 @@ mod tests {
         shape_penalty: i16,
         floating: i16,
     ) -> DiscardEvaluation {
-        let mut evaluation =
-            evaluation_with_shape_penalty(min, remaining, type_count, shape_penalty, 0, 0, false);
+        let mut evaluation = evaluation_with_shape_penalty(
+            min,
+            remaining,
+            type_count,
+            shape_penalty,
+            0,
+            NoValueHonor,
+            false,
+        );
         evaluation.floating_tile_value = floating;
         evaluation
     }
@@ -4676,15 +4780,22 @@ mod tests {
     #[test]
     fn tiebreak_prefers_not_breaking_value_honor_triplet() {
         // 同じ向聴・受け入れなら役牌刻子を崩す候補より客風刻子を崩す候補を優先する
-        let breaks_guest_triplet =
-            evaluation_with_shape_penalty(1, 10, 2, honor_triplet_penalty(), 0, 0, false);
+        let breaks_guest_triplet = evaluation_with_shape_penalty(
+            1,
+            10,
+            2,
+            honor_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
         let breaks_value_honor_triplet = evaluation_with_shape_penalty(
             1,
             10,
             2,
             value_honor_triplet_context_penalty(),
             0,
-            0,
+            NoValueHonor,
             false,
         );
         assert!(is_better_discard(
@@ -4706,10 +4817,11 @@ mod tests {
             1,
             value_honor_triplet_context_penalty(),
             0,
-            0,
+            NoValueHonor,
             false,
         );
-        let keep_triplet_worse_shanten = evaluation_with_shape_penalty(1, 40, 5, 0, 0, 0, false);
+        let keep_triplet_worse_shanten =
+            evaluation_with_shape_penalty(1, 40, 5, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &break_triplet_better_shanten,
             &keep_triplet_worse_shanten
@@ -4725,10 +4837,11 @@ mod tests {
             1,
             value_honor_triplet_context_penalty(),
             0,
-            0,
+            NoValueHonor,
             false,
         );
-        let keep_triplet_less_remaining = evaluation_with_shape_penalty(1, 10, 1, 0, 0, 0, false);
+        let keep_triplet_less_remaining =
+            evaluation_with_shape_penalty(1, 10, 1, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &break_triplet_more_remaining,
             &keep_triplet_less_remaining
@@ -4846,7 +4959,7 @@ mod tests {
             assert_eq!(a.acceptance_after_discard, b.acceptance_after_discard);
             assert_eq!(a.floating_tile_value, b.floating_tile_value);
             assert_eq!(a.discarded_dora_count, b.discarded_dora_count);
-            assert_eq!(a.discarded_value_honor_count, b.discarded_value_honor_count);
+            assert_eq!(a.discarded_value_honor, b.discarded_value_honor);
             assert_eq!(a.discards_red_five, b.discards_red_five);
         }
         let dragon_free = free
@@ -4881,19 +4994,41 @@ mod tests {
 
     #[test]
     fn tiebreak_prefers_isolated_over_breaking_honor_triplet() {
-        let isolated = evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, 0, false);
-        let breaks_honor_triplet =
-            evaluation_with_shape_penalty(1, 10, 2, honor_triplet_penalty(), 0, 0, false);
+        let isolated =
+            evaluation_with_shape_penalty(1, 10, 2, isolated_penalty(), 0, NoValueHonor, false);
+        let breaks_honor_triplet = evaluation_with_shape_penalty(
+            1,
+            10,
+            2,
+            honor_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
         assert!(is_better_discard(&isolated, &breaks_honor_triplet));
         assert!(!is_better_discard(&breaks_honor_triplet, &isolated));
     }
 
     #[test]
     fn tiebreak_prefers_isolated_honor_over_breaking_honor_triplet() {
-        let isolated_honor =
-            evaluation_with_shape_penalty(1, 10, 2, isolated_honor_penalty(), 0, 0, false);
-        let breaks_honor_triplet =
-            evaluation_with_shape_penalty(1, 10, 2, honor_triplet_penalty(), 0, 0, false);
+        let isolated_honor = evaluation_with_shape_penalty(
+            1,
+            10,
+            2,
+            isolated_honor_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
+        let breaks_honor_triplet = evaluation_with_shape_penalty(
+            1,
+            10,
+            2,
+            honor_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
         assert!(is_better_discard(&isolated_honor, &breaks_honor_triplet));
         assert!(!is_better_discard(&breaks_honor_triplet, &isolated_honor));
     }
@@ -4901,19 +5036,40 @@ mod tests {
     #[test]
     fn tiebreak_prefers_surplus_pair_over_breaking_honor_triplet() {
         let surplus_pair =
-            evaluation_with_shape_penalty(1, 10, 2, surplus_pair_penalty(), 0, 0, false);
-        let breaks_honor_triplet =
-            evaluation_with_shape_penalty(1, 10, 2, honor_triplet_penalty(), 0, 0, false);
+            evaluation_with_shape_penalty(1, 10, 2, surplus_pair_penalty(), 0, NoValueHonor, false);
+        let breaks_honor_triplet = evaluation_with_shape_penalty(
+            1,
+            10,
+            2,
+            honor_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
         assert!(is_better_discard(&surplus_pair, &breaks_honor_triplet));
         assert!(!is_better_discard(&breaks_honor_triplet, &surplus_pair));
     }
 
     #[test]
     fn tiebreak_prefers_breaking_number_triplet_over_honor_triplet() {
-        let breaks_number_triplet =
-            evaluation_with_shape_penalty(1, 10, 2, number_triplet_penalty(), 0, 0, false);
-        let breaks_honor_triplet =
-            evaluation_with_shape_penalty(1, 10, 2, honor_triplet_penalty(), 0, 0, false);
+        let breaks_number_triplet = evaluation_with_shape_penalty(
+            1,
+            10,
+            2,
+            number_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
+        let breaks_honor_triplet = evaluation_with_shape_penalty(
+            1,
+            10,
+            2,
+            honor_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
         assert!(is_better_discard(
             &breaks_number_triplet,
             &breaks_honor_triplet
@@ -4923,8 +5079,8 @@ mod tests {
     #[test]
     fn honor_triplet_penalty_does_not_override_shanten() {
         let break_honor_triplet_better_shanten =
-            evaluation_with_shape_penalty(0, 4, 1, honor_triplet_penalty(), 0, 0, false);
-        let keep_worse_shanten = evaluation_with_shape_penalty(1, 40, 5, 0, 0, 0, false);
+            evaluation_with_shape_penalty(0, 4, 1, honor_triplet_penalty(), 0, NoValueHonor, false);
+        let keep_worse_shanten = evaluation_with_shape_penalty(1, 40, 5, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &break_honor_triplet_better_shanten,
             &keep_worse_shanten
@@ -4933,17 +5089,32 @@ mod tests {
 
     #[test]
     fn honor_triplet_penalty_does_not_override_acceptance() {
-        let break_honor_triplet_more_remaining =
-            evaluation_with_shape_penalty(1, 20, 1, honor_triplet_penalty(), 0, 0, false);
-        let keep_less_remaining = evaluation_with_shape_penalty(1, 10, 1, 0, 0, 0, false);
+        let break_honor_triplet_more_remaining = evaluation_with_shape_penalty(
+            1,
+            20,
+            1,
+            honor_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
+        let keep_less_remaining =
+            evaluation_with_shape_penalty(1, 10, 1, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &break_honor_triplet_more_remaining,
             &keep_less_remaining
         ));
 
-        let break_honor_triplet_more_types =
-            evaluation_with_shape_penalty(1, 10, 3, honor_triplet_penalty(), 0, 0, false);
-        let keep_fewer_types = evaluation_with_shape_penalty(1, 10, 2, 0, 0, 0, false);
+        let break_honor_triplet_more_types = evaluation_with_shape_penalty(
+            1,
+            10,
+            3,
+            honor_triplet_penalty(),
+            0,
+            NoValueHonor,
+            false,
+        );
+        let keep_fewer_types = evaluation_with_shape_penalty(1, 10, 2, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &break_honor_triplet_more_types,
             &keep_fewer_types
@@ -5096,8 +5267,10 @@ mod tests {
 
     #[test]
     fn shanten_outranks_shape_penalty_block_correction() {
-        let low_shanten_high_penalty = evaluation_with_shape_penalty(0, 4, 1, 50, 0, 0, false);
-        let high_shanten_low_penalty = evaluation_with_shape_penalty(1, 40, 5, 0, 0, 0, false);
+        let low_shanten_high_penalty =
+            evaluation_with_shape_penalty(0, 4, 1, 50, 0, NoValueHonor, false);
+        let high_shanten_low_penalty =
+            evaluation_with_shape_penalty(1, 40, 5, 0, 0, NoValueHonor, false);
         assert!(is_better_discard(
             &low_shanten_high_penalty,
             &high_shanten_low_penalty
@@ -5124,8 +5297,8 @@ mod tests {
 
     #[test]
     fn compare_reports_acceptance_remaining_reason() {
-        let candidate = evaluation_with_shape_penalty(1, 20, 1, 50, 0, 0, false);
-        let current_best = evaluation_with_shape_penalty(1, 10, 1, 0, 0, 0, false);
+        let candidate = evaluation_with_shape_penalty(1, 20, 1, 50, 0, NoValueHonor, false);
+        let current_best = evaluation_with_shape_penalty(1, 10, 1, 0, 0, NoValueHonor, false);
         let comparison = compare_discard_evaluations(&candidate, &current_best);
         assert!(comparison.candidate_is_better);
         assert_eq!(
@@ -5148,8 +5321,8 @@ mod tests {
 
     #[test]
     fn compare_reports_shape_penalty_reason() {
-        let candidate = evaluation_with_shape_penalty(1, 10, 2, 10, 2, 0, false);
-        let current_best = evaluation_with_shape_penalty(1, 10, 2, 40, 0, 0, false);
+        let candidate = evaluation_with_shape_penalty(1, 10, 2, 10, 2, NoValueHonor, false);
+        let current_best = evaluation_with_shape_penalty(1, 10, 2, 40, 0, NoValueHonor, false);
         let comparison = compare_discard_evaluations(&candidate, &current_best);
         assert!(comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::ShapePenalty);
@@ -5169,8 +5342,8 @@ mod tests {
 
     #[test]
     fn compare_reports_dora_reason() {
-        let candidate = evaluation_with_value_honor(1, 10, 2, 0, 1, false);
-        let current_best = evaluation_with_value_honor(1, 10, 2, 1, 0, false);
+        let candidate = evaluation_with_value_honor(1, 10, 2, 0, Single, false);
+        let current_best = evaluation_with_value_honor(1, 10, 2, 1, NoValueHonor, false);
         let comparison = compare_discard_evaluations(&candidate, &current_best);
         assert!(comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::Dora);
@@ -5178,8 +5351,8 @@ mod tests {
 
     #[test]
     fn compare_reports_value_honor_reason() {
-        let candidate = evaluation_with_value_honor(1, 10, 2, 0, 0, true);
-        let current_best = evaluation_with_value_honor(1, 10, 2, 0, 1, false);
+        let candidate = evaluation_with_value_honor(1, 10, 2, 0, NoValueHonor, true);
+        let current_best = evaluation_with_value_honor(1, 10, 2, 0, Single, false);
         let comparison = compare_discard_evaluations(&candidate, &current_best);
         assert!(comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::ValueHonor);
@@ -5205,8 +5378,8 @@ mod tests {
 
     #[test]
     fn compare_reports_stable_order_on_perfect_tie() {
-        let candidate = evaluation_with_value_honor(1, 10, 2, 1, 1, true);
-        let current_best = evaluation_with_value_honor(1, 10, 2, 1, 1, true);
+        let candidate = evaluation_with_value_honor(1, 10, 2, 1, Single, true);
+        let current_best = evaluation_with_value_honor(1, 10, 2, 1, Single, true);
         let comparison = compare_discard_evaluations(&candidate, &current_best);
         assert!(!comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::StableOrder);
@@ -5214,8 +5387,8 @@ mod tests {
 
     #[test]
     fn compare_matches_is_better_discard() {
-        let candidate = evaluation_with_value_honor(1, 10, 2, 1, 1, false);
-        let current_best = evaluation_with_value_honor(1, 12, 2, 1, 1, false);
+        let candidate = evaluation_with_value_honor(1, 10, 2, 1, Single, false);
+        let current_best = evaluation_with_value_honor(1, 12, 2, 1, Single, false);
         assert_eq!(
             compare_discard_evaluations(&candidate, &current_best).candidate_is_better,
             is_better_discard(&candidate, &current_best)
@@ -5796,8 +5969,8 @@ mod tests {
 
     #[test]
     fn diagnose_reports_shape_penalty_reason() {
-        let winner = evaluation_with_shape_penalty(1, 10, 2, 0, 0, 0, false);
-        let loser = evaluation_with_shape_penalty(1, 10, 2, 10, 0, 0, false);
+        let winner = evaluation_with_shape_penalty(1, 10, 2, 0, 0, NoValueHonor, false);
+        let loser = evaluation_with_shape_penalty(1, 10, 2, 10, 0, NoValueHonor, false);
         let candidate = loser_candidate(winner, loser);
         assert!(candidate.selected_is_strictly_better_than_candidate);
         assert_eq!(
@@ -5829,8 +6002,8 @@ mod tests {
 
     #[test]
     fn diagnose_reports_value_honor_reason() {
-        let winner = evaluation_with_value_honor(1, 10, 2, 0, 0, false);
-        let loser = evaluation_with_value_honor(1, 10, 2, 0, 1, false);
+        let winner = evaluation_with_value_honor(1, 10, 2, 0, NoValueHonor, false);
+        let loser = evaluation_with_value_honor(1, 10, 2, 0, Single, false);
         let candidate = loser_candidate(winner, loser);
         assert!(candidate.selected_is_strictly_better_than_candidate);
         assert_eq!(
@@ -5853,8 +6026,8 @@ mod tests {
 
     #[test]
     fn diagnose_perfect_tie_keeps_first_candidate() {
-        let first = evaluation_with_value_honor(1, 10, 2, 1, 1, true);
-        let second = evaluation_with_value_honor(1, 10, 2, 1, 1, true);
+        let first = evaluation_with_value_honor(1, 10, 2, 1, Single, true);
+        let second = evaluation_with_value_honor(1, 10, 2, 1, Single, true);
         let report = diagnose_discard_evaluations(&TileCounts::new(), &[first.clone(), second]);
 
         assert_eq!(report.selected, Some(first));
@@ -6048,7 +6221,7 @@ mod tests {
     fn isolated_value_honor_is_eligible_like_normal_isolated() {
         // 非ドラの孤立役牌は孤立牌優先対象になり、非孤立候補に対して IsolatedTile 軸で先に切られる。
         let mut isolated_honor = isolated_evaluation(3, 10, 1, true);
-        isolated_honor.discarded_value_honor_count = 1;
+        isolated_honor.discarded_value_honor = ValueHonorKind::Single;
         let taatsu = isolated_evaluation(3, 40, 5, false);
         let comparison =
             compare_isolated_tile_discard(&isolated_honor.view(), &taatsu.view()).unwrap();
@@ -6140,53 +6313,52 @@ mod tests {
         remaining: u8,
         isolated: bool,
         dora: u8,
-        value_honor: u8,
+        value_honor: ValueHonorKind,
         red: bool,
     ) -> DiscardEvaluation {
-        let mut evaluation = evaluation(3, remaining, 2, dora, red);
+        let mut evaluation = evaluation_with_value_honor(3, remaining, 2, dora, value_honor, red);
         evaluation.discard = TileType::new(discard_index).unwrap();
         evaluation.discards_isolated_tile = isolated;
-        evaluation.discarded_value_honor_count = value_honor;
         evaluation
     }
 
     // 再現例の A/B/C。A は通常孤立牌、B は通常非孤立牌、C は孤立ドラ相当(非eligible)。
     fn cycle_candidate_a() -> DiscardEvaluation {
-        priority_candidate(0, 10, true, 0, 0, false)
+        priority_candidate(0, 10, true, 0, NoValueHonor, false)
     }
     fn cycle_candidate_b() -> DiscardEvaluation {
-        priority_candidate(1, 40, false, 0, 0, false)
+        priority_candidate(1, 40, false, 0, NoValueHonor, false)
     }
     fn cycle_candidate_c() -> DiscardEvaluation {
-        priority_candidate(2, 20, false, 1, 0, false)
+        priority_candidate(2, 20, false, 1, NoValueHonor, false)
     }
 
     #[test]
     fn isolated_priority_eligibility_is_candidate_intrinsic() {
         // 非ドラの孤立牌は役牌でも eligible。孤立ドラ・孤立赤5・非孤立牌は eligible=false。
         assert!(isolated_tile_priority_eligible(
-            &priority_candidate(0, 10, true, 0, 0, false).view()
+            &priority_candidate(0, 10, true, 0, NoValueHonor, false).view()
         ));
         assert!(!isolated_tile_priority_eligible(
-            &priority_candidate(0, 10, true, 1, 0, false).view()
+            &priority_candidate(0, 10, true, 1, NoValueHonor, false).view()
         ));
-        // 非ドラの孤立役牌（value_honor=1）は eligible。
+        // 非ドラの孤立役牌（value_honor=Single）は eligible。
         assert!(isolated_tile_priority_eligible(
-            &priority_candidate(0, 10, true, 0, 1, false).view()
+            &priority_candidate(0, 10, true, 0, Single, false).view()
         ));
-        // 連風牌相当（value_honor=2）も eligible。
+        // 連風牌相当（value_honor=DoubleWind）も eligible。
         assert!(isolated_tile_priority_eligible(
-            &priority_candidate(0, 10, true, 0, 2, false).view()
+            &priority_candidate(0, 10, true, 0, DoubleWind, false).view()
         ));
         // ドラ役牌は eligible=false。
         assert!(!isolated_tile_priority_eligible(
-            &priority_candidate(0, 10, true, 1, 1, false).view()
+            &priority_candidate(0, 10, true, 1, Single, false).view()
         ));
         assert!(!isolated_tile_priority_eligible(
-            &priority_candidate(0, 10, true, 0, 0, true).view()
+            &priority_candidate(0, 10, true, 0, NoValueHonor, true).view()
         ));
         assert!(!isolated_tile_priority_eligible(
-            &priority_candidate(0, 10, false, 0, 0, false).view()
+            &priority_candidate(0, 10, false, 0, NoValueHonor, false).view()
         ));
     }
 
@@ -6257,10 +6429,10 @@ mod tests {
     #[test]
     fn normal_isolated_beats_non_isolated_special_tiles() {
         // 通常孤立牌は、非孤立のドラ・役牌・赤5より IsolatedTile で優先される。
-        let normal_isolated = priority_candidate(0, 10, true, 0, 0, false);
-        let non_isolated_dora = priority_candidate(1, 40, false, 1, 0, false);
-        let non_isolated_honor = priority_candidate(2, 40, false, 0, 1, false);
-        let non_isolated_red = priority_candidate(3, 40, false, 0, 0, true);
+        let normal_isolated = priority_candidate(0, 10, true, 0, NoValueHonor, false);
+        let non_isolated_dora = priority_candidate(1, 40, false, 1, NoValueHonor, false);
+        let non_isolated_honor = priority_candidate(2, 40, false, 0, Single, false);
+        let non_isolated_red = priority_candidate(3, 40, false, 0, NoValueHonor, true);
         for opponent in [&non_isolated_dora, &non_isolated_honor, &non_isolated_red] {
             let comparison = compare_discard_evaluations(&normal_isolated, opponent);
             assert!(comparison.candidate_is_better);
@@ -6271,8 +6443,8 @@ mod tests {
     #[test]
     fn isolated_dora_is_protected_by_dora_axis_when_else_equal() {
         // 孤立ドラと通常非孤立牌は共に非eligible。他軸同値なら Dora 比較で非孤立牌が勝つ。
-        let isolated_dora = priority_candidate(0, 10, true, 1, 0, false);
-        let non_isolated = priority_candidate(1, 10, false, 0, 0, false);
+        let isolated_dora = priority_candidate(0, 10, true, 1, NoValueHonor, false);
+        let non_isolated = priority_candidate(1, 10, false, 0, NoValueHonor, false);
         assert!(
             compare_isolated_tile_discard(&non_isolated.view(), &isolated_dora.view()).is_none()
         );
@@ -6284,8 +6456,8 @@ mod tests {
     #[test]
     fn isolated_value_honor_is_preferred_over_non_isolated() {
         // 非ドラの孤立役牌は eligible。非孤立候補に対して IsolatedTile 軸で孤立役牌側が先に切られる。
-        let isolated_honor = priority_candidate(0, 10, true, 0, 1, false);
-        let non_isolated = priority_candidate(1, 10, false, 0, 0, false);
+        let isolated_honor = priority_candidate(0, 10, true, 0, Single, false);
+        let non_isolated = priority_candidate(1, 10, false, 0, NoValueHonor, false);
         let comparison = compare_discard_evaluations(&isolated_honor, &non_isolated);
         assert!(comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::IsolatedTile);
@@ -6293,8 +6465,8 @@ mod tests {
 
     #[test]
     fn isolated_red_five_is_protected_by_red_five_axis_when_else_equal() {
-        let isolated_red = priority_candidate(0, 10, true, 0, 0, true);
-        let non_isolated = priority_candidate(1, 10, false, 0, 0, false);
+        let isolated_red = priority_candidate(0, 10, true, 0, NoValueHonor, true);
+        let non_isolated = priority_candidate(1, 10, false, 0, NoValueHonor, false);
         assert!(
             compare_isolated_tile_discard(&non_isolated.view(), &isolated_red.view()).is_none()
         );
@@ -6307,9 +6479,9 @@ mod tests {
     fn isolated_axis_undecided_between_non_eligible_candidates() {
         // 非eligible同士(非孤立牌・孤立ドラ・孤立赤5)は IsolatedTile で決着しない。
         // 孤立役牌は eligible になったためこの群には含めない。
-        let non_isolated = priority_candidate(0, 10, false, 0, 0, false);
-        let isolated_dora = priority_candidate(1, 10, true, 1, 0, false);
-        let isolated_red = priority_candidate(2, 10, true, 0, 0, true);
+        let non_isolated = priority_candidate(0, 10, false, 0, NoValueHonor, false);
+        let isolated_dora = priority_candidate(1, 10, true, 1, NoValueHonor, false);
+        let isolated_red = priority_candidate(2, 10, true, 0, NoValueHonor, true);
         let candidates = [&non_isolated, &isolated_dora, &isolated_red];
         for (i, x) in candidates.iter().enumerate() {
             for y in candidates.iter().skip(i + 1) {
@@ -6355,21 +6527,141 @@ mod tests {
         remaining: u8,
         isolated: bool,
         dora: u8,
-        value_honor: u8,
+        value_honor: ValueHonorKind,
         red: bool,
     ) -> DiscardEvaluation {
-        let mut evaluation = evaluation(min, remaining, 2, dora, red);
+        let mut evaluation = evaluation_with_value_honor(min, remaining, 2, dora, value_honor, red);
         evaluation.discard = TileType::new(discard_index).unwrap();
         evaluation.discards_isolated_tile = isolated;
-        evaluation.discarded_value_honor_count = value_honor;
         evaluation
+    }
+
+    #[test]
+    fn isolated_value_honor_order_follows_round_and_seat() {
+        // 同じ形・受け入れで比べられる孤立字牌を、実際の通常評価から作る。
+        use ValueHonorKind::{RoundWind, SeatWind};
+        let tiles = ids_of(&[
+            "3m", "4m", "5m", "3p", "4p", "6p", "7p", "2s", "2s", "P", "E", "S", "W", "C",
+        ]);
+        for (round, seat, expected) in [
+            (
+                "E",
+                "S",
+                [
+                    ("W", NoValueHonor),
+                    ("E", RoundWind),
+                    ("P", Single),
+                    ("C", Single),
+                    ("S", SeatWind),
+                ],
+            ),
+            (
+                "E",
+                "E",
+                [
+                    ("W", NoValueHonor),
+                    ("S", NoValueHonor),
+                    ("P", Single),
+                    ("C", Single),
+                    ("E", DoubleWind),
+                ],
+            ),
+            (
+                "S",
+                "E",
+                [
+                    ("W", NoValueHonor),
+                    ("S", RoundWind),
+                    ("P", Single),
+                    ("C", Single),
+                    ("E", SeatWind),
+                ],
+            ),
+        ] {
+            let evaluations = evaluate_discards_from_tiles_with_context(
+                &tiles,
+                &[],
+                Some(tile(round)),
+                Some(tile(seat)),
+            );
+            for (i, &(name, earlier_kind)) in expected.iter().enumerate() {
+                let earlier = discard_evaluation(&evaluations, tile(name));
+                assert!(earlier.min_shanten_after_discard() >= 2);
+                assert!(earlier.discards_isolated_tile);
+                assert_eq!(earlier.discarded_dora_count, 0);
+                assert_eq!(
+                    earlier.discarded_value_honor, earlier_kind,
+                    "{round}場{seat}家: {name}"
+                );
+                for &(later, later_kind) in &expected[i + 1..] {
+                    let later = discard_evaluation(&evaluations, tile(later));
+                    // 客風同士・三元牌同士は入力順を維持し、異なる順位では仕様の順に切る。
+                    // 期待値はテストケースの役牌種別のみで決定する。
+                    let tied = earlier_kind == later_kind;
+                    let reason = if tied {
+                        DiscardComparisonReason::StableOrder
+                    } else {
+                        DiscardComparisonReason::ValueHonor
+                    };
+                    assert_eq!(
+                        compare_discard_evaluations(earlier, later),
+                        DiscardComparison {
+                            candidate_is_better: !tied,
+                            reason,
+                        }
+                    );
+                    assert_eq!(
+                        compare_discard_evaluations(later, earlier),
+                        DiscardComparison {
+                            candidate_is_better: false,
+                            reason,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_value_honor_order_only_breaks_existing_ties() {
+        let candidate = |index, kind, shanten, remaining, isolated, dora| {
+            // 1種類の受け入れ残枚数は最大4枚。非孤立字牌は対子からの打牌とする。
+            let mut evaluation =
+                evaluation_with_value_honor(shanten, remaining, 1, dora, kind, false);
+            evaluation.discard = TileType::new(index).unwrap();
+            evaluation.count_before_discard = if isolated { 1 } else { 2 };
+            evaluation.discards_isolated_tile = isolated;
+            evaluation
+        };
+        use ValueHonorKind::{RoundWind, SeatWind};
+        let round = candidate(27, RoundWind, 2, 3, true, 0);
+        let seat = candidate(28, SeatWind, 2, 4, true, 0);
+        assert_eq!(
+            compare_discard_evaluations(&seat, &round),
+            DiscardComparison {
+                candidate_is_better: true,
+                reason: DiscardComparisonReason::AcceptanceRemaining,
+            }
+        );
+        for (shanten, isolated, dora) in [(0, true, 0), (1, true, 0), (2, false, 0), (2, true, 1)] {
+            let round = candidate(27, RoundWind, shanten, 3, isolated, dora);
+            let seat = candidate(28, SeatWind, shanten, 3, isolated, dora);
+            assert_eq!(
+                compare_discard_evaluations(&round, &seat),
+                DiscardComparison::STABLE_ORDER
+            );
+            assert_eq!(
+                compare_discard_evaluations(&seat, &round),
+                DiscardComparison::STABLE_ORDER
+            );
+        }
     }
 
     #[test]
     fn isolated_honor_outranks_isolated_number() {
         // 孤立役牌(C 中, index 33)と孤立数牌(1m)。受け入れが数牌側で大きくても字牌を先に切る。
-        let honor = isolated_axis_candidate(33, 3, 10, true, 0, 1, false);
-        let number = isolated_axis_candidate(0, 3, 40, true, 0, 0, false);
+        let honor = isolated_axis_candidate(33, 3, 10, true, 0, Single, false);
+        let number = isolated_axis_candidate(0, 3, 40, true, 0, NoValueHonor, false);
         let forward = compare_discard_evaluations(&honor, &number);
         assert!(forward.candidate_is_better);
         assert_eq!(forward.reason, DiscardComparisonReason::IsolatedHonor);
@@ -6381,9 +6673,9 @@ mod tests {
 
     #[test]
     fn isolated_guest_wind_outranks_isolated_number() {
-        // 孤立客風(E, value_honor=0)と孤立数牌。役牌でなくても字牌を先に切る。
-        let wind = isolated_axis_candidate(27, 3, 10, true, 0, 0, false);
-        let number = isolated_axis_candidate(0, 3, 40, true, 0, 0, false);
+        // 孤立客風(E, value_honor=NoValueHonor)と孤立数牌。役牌でなくても字牌を先に切る。
+        let wind = isolated_axis_candidate(27, 3, 10, true, 0, NoValueHonor, false);
+        let number = isolated_axis_candidate(0, 3, 40, true, 0, NoValueHonor, false);
         let comparison = compare_discard_evaluations(&wind, &number);
         assert!(comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::IsolatedHonor);
@@ -6393,8 +6685,8 @@ mod tests {
     fn isolated_honor_axis_undecided_between_two_honors() {
         // 両方字牌(客風 E と 役牌 C)なら新軸では決着せず、受け入れ以下の既存比較へ進む。
         // 受け入れ・牌種を揃えると後段の ValueHonor で客風側が切られる。
-        let guest_wind = isolated_axis_candidate(27, 3, 10, true, 0, 0, false);
-        let dragon = isolated_axis_candidate(33, 3, 10, true, 0, 1, false);
+        let guest_wind = isolated_axis_candidate(27, 3, 10, true, 0, NoValueHonor, false);
+        let dragon = isolated_axis_candidate(33, 3, 10, true, 0, Single, false);
         assert!(compare_isolated_honor_discard(&guest_wind.view(), &dragon.view()).is_none());
         let comparison = compare_discard_evaluations(&guest_wind, &dragon);
         assert!(comparison.candidate_is_better);
@@ -6403,25 +6695,25 @@ mod tests {
 
     #[test]
     fn isolated_honor_axis_undecided_between_honor_and_double_wind() {
-        // 孤立役牌(白, value_honor=1)と孤立連風牌(E, value_honor=2)。両方字牌なので新軸では決着しない。
-        let yakuhai = isolated_axis_candidate(31, 3, 10, true, 0, 1, false);
-        let double_wind = isolated_axis_candidate(27, 3, 10, true, 0, 2, false);
+        // 孤立役牌(白, value_honor=Single)と孤立連風牌(E, value_honor=DoubleWind)。両方字牌なので新軸では決着しない。
+        let yakuhai = isolated_axis_candidate(31, 3, 10, true, 0, Single, false);
+        let double_wind = isolated_axis_candidate(27, 3, 10, true, 0, DoubleWind, false);
         assert!(compare_isolated_honor_discard(&yakuhai.view(), &double_wind.view()).is_none());
     }
 
     #[test]
     fn isolated_honor_axis_undecided_between_two_numbers() {
         // 両方数牌(1m と 5m)なら新軸では決着させない。
-        let terminal = isolated_axis_candidate(0, 3, 10, true, 0, 0, false);
-        let middle = isolated_axis_candidate(4, 3, 10, true, 0, 0, false);
+        let terminal = isolated_axis_candidate(0, 3, 10, true, 0, NoValueHonor, false);
+        let middle = isolated_axis_candidate(4, 3, 10, true, 0, NoValueHonor, false);
         assert!(compare_isolated_honor_discard(&terminal.view(), &middle.view()).is_none());
     }
 
     #[test]
     fn isolated_dora_honor_does_not_apply_honor_axis() {
         // 孤立ドラ字牌は eligible でないため新軸の対象外。孤立数牌を切る。
-        let dora_honor = isolated_axis_candidate(33, 3, 10, true, 1, 1, false);
-        let number = isolated_axis_candidate(0, 3, 40, true, 0, 0, false);
+        let dora_honor = isolated_axis_candidate(33, 3, 10, true, 1, Single, false);
+        let number = isolated_axis_candidate(0, 3, 40, true, 0, NoValueHonor, false);
         assert!(compare_isolated_honor_discard(&dora_honor.view(), &number.view()).is_none());
         // 数牌が eligible、ドラ字牌は非eligible → IsolatedTile 軸で数牌切りが優先。
         let comparison = compare_discard_evaluations(&number, &dora_honor);
@@ -6432,8 +6724,8 @@ mod tests {
     #[test]
     fn isolated_non_dora_honor_outranks_isolated_dora_number() {
         // 孤立非ドラ字牌 vs 孤立ドラ数牌。字牌側が eligible、ドラ数牌は非eligible → 字牌切り。
-        let honor = isolated_axis_candidate(33, 3, 10, true, 0, 1, false);
-        let dora_number = isolated_axis_candidate(0, 3, 40, true, 1, 0, false);
+        let honor = isolated_axis_candidate(33, 3, 10, true, 0, Single, false);
+        let dora_number = isolated_axis_candidate(0, 3, 40, true, 1, NoValueHonor, false);
         let comparison = compare_discard_evaluations(&honor, &dora_number);
         assert!(comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::IsolatedTile);
@@ -6442,8 +6734,8 @@ mod tests {
     #[test]
     fn shanten_outranks_isolated_honor_axis() {
         // 孤立字牌切りが3向聴、孤立数牌切りが2向聴なら向聴改善が優先。
-        let honor = isolated_axis_candidate(33, 3, 10, true, 0, 1, false);
-        let number = isolated_axis_candidate(0, 2, 40, true, 0, 0, false);
+        let honor = isolated_axis_candidate(33, 3, 10, true, 0, Single, false);
+        let number = isolated_axis_candidate(0, 2, 40, true, 0, NoValueHonor, false);
         let comparison = compare_discard_evaluations(&number, &honor);
         assert!(comparison.candidate_is_better);
         assert_eq!(comparison.reason, DiscardComparisonReason::Shanten);
@@ -6453,25 +6745,25 @@ mod tests {
     #[test]
     fn iishanten_does_not_apply_isolated_honor_axis() {
         // 一向聴では新軸を適用しない。
-        let honor = isolated_axis_candidate(33, 1, 10, true, 0, 1, false);
-        let number = isolated_axis_candidate(0, 1, 40, true, 0, 0, false);
+        let honor = isolated_axis_candidate(33, 1, 10, true, 0, Single, false);
+        let number = isolated_axis_candidate(0, 1, 40, true, 0, NoValueHonor, false);
         assert!(compare_isolated_honor_discard(&honor.view(), &number.view()).is_none());
     }
 
     #[test]
     fn tenpai_does_not_apply_isolated_honor_axis() {
         // テンパイでは新軸を適用しない。
-        let honor = isolated_axis_candidate(33, 0, 10, true, 0, 1, false);
-        let number = isolated_axis_candidate(0, 0, 40, true, 0, 0, false);
+        let honor = isolated_axis_candidate(33, 0, 10, true, 0, Single, false);
+        let number = isolated_axis_candidate(0, 0, 40, true, 0, NoValueHonor, false);
         assert!(compare_isolated_honor_discard(&honor.view(), &number.view()).is_none());
     }
 
     #[test]
     fn isolated_honor_axis_selection_is_order_independent() {
         // 孤立役牌 > 孤立数牌 > 非孤立牌。3候補の全順列で孤立役牌が選ばれる。
-        let honor = isolated_axis_candidate(33, 3, 10, true, 0, 1, false);
-        let number = isolated_axis_candidate(0, 3, 40, true, 0, 0, false);
-        let non_isolated = isolated_axis_candidate(4, 3, 40, false, 0, 0, false);
+        let honor = isolated_axis_candidate(33, 3, 10, true, 0, Single, false);
+        let number = isolated_axis_candidate(0, 3, 40, true, 0, NoValueHonor, false);
+        let non_isolated = isolated_axis_candidate(4, 3, 40, false, 0, NoValueHonor, false);
         let permutations = [
             [honor.clone(), number.clone(), non_isolated.clone()],
             [honor.clone(), non_isolated.clone(), number.clone()],
@@ -6507,7 +6799,7 @@ mod tests {
         let number = discard_evaluation(&evaluations, tile("8s"));
         assert!(wind.discards_isolated_tile);
         assert!(number.discards_isolated_tile);
-        assert_eq!(wind.discarded_value_honor_count, 0);
+        assert_eq!(wind.discarded_value_honor, NoValueHonor);
         assert_eq!(wind.discarded_dora_count, 0);
         // どちらを切っても同じ2向聴。
         assert_eq!(wind.min_shanten_after_discard(), 2);
@@ -6551,7 +6843,7 @@ mod tests {
         let number = discard_evaluation(&evaluations, tile("8s"));
         assert!(dragon.discards_isolated_tile);
         assert!(number.discards_isolated_tile);
-        assert!(dragon.discarded_value_honor_count > 0);
+        assert_eq!(dragon.discarded_value_honor, Single);
         assert_eq!(dragon.discarded_dora_count, 0);
         // どちらを切っても同じ2向聴。
         assert_eq!(dragon.min_shanten_after_discard(), 2);

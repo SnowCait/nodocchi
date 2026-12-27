@@ -30,7 +30,7 @@
 //! 引き継ぐため、どの variant も通常打牌評価と同じ文脈で評価できる。
 //!
 //! - 副露済み面子数・見え牌・場風・自風・ドラ表示牌: すべて通常打牌評価と同じ値を反映する
-//! - 役牌 (`discarded_value_honor_count`): 牌種と場風・自風だけで決まるので必ず反映する
+//! - 役牌 (`discarded_value_honor`): 牌種と場風・自風だけで決まるので必ず反映する
 //! - 通常ドラ / 赤ドラ: 仮想ツモ牌も物理牌が決まるので通常打牌評価と同じ経路で反映する
 //! - 1手目に切る物理牌: 通常打牌評価が合法 Dahai に合わせて確定した牌をそのまま除去する
 //!
@@ -3680,14 +3680,65 @@ mod tests {
             expected_next_discard(situation, discard, drawn_tile).as_ref(),
         );
 
-        // 役牌は牌種と場風・自風だけで決まるので、赤5の曖昧さとは無関係に必ず反映される。
-        assert_eq!(
-            next.discarded_value_honor_count,
-            u8::from(
-                next.discard
-                    .is_value_honor(situation.round_wind, situation.seat_wind)
-            ),
-        );
+        // この枝では自風 S を残して客風 W を切る。通常評価と同様に役牌種別は None。
+        assert_eq!(next.discard, tile("W"));
+        assert_eq!(next.discarded_value_honor, crate::ValueHonorKind::None);
+    }
+
+    #[test]
+    fn next_discard_reflects_isolated_value_honor_order() {
+        use crate::ValueHonorKind::{RoundWind, SeatWind};
+        use crate::discard::compare_discard_evaluations;
+
+        // 134789m 34p 2259s E S から 1m を切って 5m をツモると、
+        // 345789m 34p 2259s E S の二向聴になる。南場東家では、牌種順より場風の切り順を優先する。
+        let hand = ids(&[0, 8, 12, 24, 28, 32, 44, 48, 76, 77, 89, 104, 108, 112]);
+        let (discard, drawn_tile) = (tile("1m"), black(tile("5m")));
+        for (round, seat) in [("E", "S"), ("S", "E")] {
+            let situation = visible_situation(
+                &hand,
+                FixedMeldCount::NONE,
+                Vec::new(),
+                Some(tile(round)),
+                Some(tile(seat)),
+                hand.clone(),
+            );
+            let evaluations = evaluate_discards_from_tiles_with_fixed_melds_and_visible_tiles(
+                &hypothetical_tiles(&situation, discard, drawn_tile),
+                situation.fixed_meld_count,
+                &situation.dora_indicators,
+                situation.round_wind,
+                situation.seat_wind,
+                &hypothetical_visible(&situation, drawn_tile),
+            );
+            let round_candidate = evaluations
+                .iter()
+                .find(|e| e.discard == tile(round))
+                .unwrap();
+            let seat_candidate = evaluations
+                .iter()
+                .find(|e| e.discard == tile(seat))
+                .unwrap();
+            for candidate in [round_candidate, seat_candidate] {
+                assert_eq!(candidate.min_shanten_after_discard(), 2);
+                assert!(candidate.discards_isolated_tile);
+                assert_eq!(candidate.discarded_dora_count, 0);
+                assert_eq!(candidate.discarded_value_honor.count(), 1);
+            }
+            assert_eq!(round_candidate.discarded_value_honor, RoundWind);
+            assert_eq!(seat_candidate.discarded_value_honor, SeatWind);
+            let comparison = compare_discard_evaluations(round_candidate, seat_candidate);
+            assert!(comparison.candidate_is_better);
+            assert_eq!(comparison.reason, DiscardComparisonReason::ValueHonor);
+
+            let next = branch_next_discard(&situation, discard, drawn_tile);
+            assert_eq!(next.discard, tile(round));
+            assert_eq!(next.discarded_value_honor, RoundWind);
+            assert_eq!(
+                Some(&next),
+                expected_next_discard(&situation, discard, drawn_tile).as_ref(),
+            );
+        }
     }
 
     #[test]
