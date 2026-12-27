@@ -323,25 +323,18 @@ impl ValidationState {
 
     /// legal Hora を選ばなかった claim decision を履歴依存フリテンとして記録する。
     ///
-    /// 自摸直後の Hora はツモ和了なので対象外。新局開始を観測できず state が unknown の場合も、
-    /// リーチ状態を false と推測して記録しない。
+    /// 自摸直後の Hora はツモ和了なので対象外。過去の履歴が unknown でも、今回観測した
+    /// 見逃しで同巡内フリテンは確定する。リーチ成立を観測できた場合だけリーチ後見逃しも確定する。
     pub fn on_action_response(&mut self, ron_legal: bool, chose_hora: bool) {
         if !ron_legal || chose_hora || self.own_tsumo_pending_discard {
-            return;
-        }
-        if self.history_furiten.same_turn.is_none()
-            || self.history_furiten.riichi_missed_win.is_none()
-        {
             return;
         }
         let Some(player) = self.seat_id.map(usize::from) else {
             return;
         };
+        self.history_furiten.same_turn = Some(true);
         if self.is_reach_active(player) {
-            self.history_furiten.same_turn = Some(true);
             self.history_furiten.riichi_missed_win = Some(true);
-        } else {
-            self.history_furiten.same_turn = Some(true);
         }
     }
 
@@ -571,6 +564,21 @@ mod tests {
                 HistoryFuritenFacts {
                     same_turn: Some(true),
                     riichi_missed_win: Some(false),
+                }
+            );
+        }
+
+        #[test]
+        fn observed_ron_pass_with_unknown_history_keeps_only_unobserved_fact_unknown() {
+            let mut state = ValidationState::new();
+            state.on_start_game(0);
+            state.on_dahai(3, "4p");
+            state.on_action_response(true, false);
+            assert_eq!(
+                state.history_furiten(),
+                HistoryFuritenFacts {
+                    same_turn: Some(true),
+                    riichi_missed_win: None,
                 }
             );
         }

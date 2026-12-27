@@ -530,19 +530,14 @@ mod tests {
         );
     }
 
-    fn hora_request_line(request_id: u64, reached: bool) -> String {
-        // 4p / 7p 待ち。相手の4pに対するロン機会。
+    fn hora_request_line(request_id: u64, reached: bool, discards: [Vec<u8>; 4]) -> String {
+        // 4p / 7p 待ちのロン機会。
         let observation = fixture_base64_with_winds_and_discards(
             0,
             None,
             MENZEN_TENPAI_HAND.to_vec(),
             vec![],
-            [
-                if reached { vec![116] } else { vec![] },
-                vec![],
-                vec![],
-                vec![48],
-            ],
+            discards,
             [reached, false, false, false],
             0,
             0,
@@ -557,18 +552,16 @@ mod tests {
         reached: bool,
         drawn_tile: u8,
         pai: &str,
-        own_discard: Option<u8>,
+        discards: [Vec<u8>; 4],
     ) -> String {
         let mut hand = MENZEN_TENPAI_HAND.to_vec();
         hand.push(drawn_tile);
-        let mut own_discards = if reached { vec![116] } else { vec![] };
-        own_discards.extend(own_discard);
         let observation = fixture_base64_with_winds_and_discards(
             0,
             Some(drawn_tile),
             hand,
             vec![],
-            [own_discards, vec![], vec![], vec![48]],
+            discards,
             [reached, false, false, false],
             0,
             0,
@@ -602,19 +595,26 @@ mod tests {
                     server_line(r#"{"type":"dahai","actor":0,"pai":"W"}"#),
                 ]);
             }
+            let mut discards = [
+                if reached { vec![116] } else { vec![] },
+                vec![],
+                vec![],
+                vec![48],
+            ];
             lines.extend([
                 server_line(r#"{"type":"dahai","actor":3,"pai":"4p"}"#),
-                hora_request_line(10, reached),
+                hora_request_line(10, reached, discards.clone()),
                 client_line(r#"{"type":"none","request_id":10}"#),
                 server_line(r#"{"type":"tsumo","actor":0,"pai":"6m"}"#),
-                tenpai_draw_request_line(11, reached, 20, "6m", None),
+                tenpai_draw_request_line(11, reached, 20, "6m", discards.clone()),
                 client_line(
                     r#"{"type":"dahai","actor":0,"pai":"6m","tsumogiri":true,"request_id":11}"#,
                 ),
                 server_line(r#"{"type":"dahai","actor":0,"pai":"6m","tsumogiri":true}"#),
                 server_line(r#"{"type":"tsumo","actor":0,"pai":"7m"}"#),
-                tenpai_draw_request_line(12, reached, 24, "7m", Some(20)),
             ]);
+            discards[0].push(20);
+            lines.push(tenpai_draw_request_line(12, reached, 24, "7m", discards));
 
             let before = replay_capture(&lines, Some(10)).unwrap();
             assert_eq!(
@@ -645,6 +645,7 @@ mod tests {
 
     #[test]
     fn replay_does_not_assume_a_missing_hora_response_was_not_a_pass() {
+        let discards = [vec![116], vec![], vec![], vec![48]];
         let captured = replay_capture(
             &[
                 server_line(r#"{"type":"start_game","id":0}"#),
@@ -652,10 +653,10 @@ mod tests {
                 server_line(r#"{"type":"reach","actor":0}"#),
                 server_line(r#"{"type":"dahai","actor":0,"pai":"W"}"#),
                 server_line(r#"{"type":"dahai","actor":3,"pai":"4p"}"#),
-                hora_request_line(10, true),
+                hora_request_line(10, true, discards.clone()),
                 client_line(r#"{"type":"none","request_id":9}"#),
                 server_line(r#"{"type":"tsumo","actor":0,"pai":"6m"}"#),
-                tenpai_draw_request_line(11, true, 20, "6m", None),
+                tenpai_draw_request_line(11, true, 20, "6m", discards),
             ],
             Some(11),
         )
@@ -664,6 +665,60 @@ mod tests {
             captured.scenario.context.history_furiten(),
             bot_logic::HistoryFuritenFacts::default()
         );
+    }
+
+    #[test]
+    fn replay_restores_missed_ron_after_an_unobserved_hora_response() {
+        for reached in [false, true] {
+            let mut lines = vec![
+                server_line(r#"{"type":"start_game","id":0}"#),
+                server_line(START_KYOKU),
+            ];
+            if reached {
+                lines.extend([
+                    server_line(r#"{"type":"reach","actor":0}"#),
+                    server_line(r#"{"type":"dahai","actor":0,"pai":"W"}"#),
+                ]);
+            }
+
+            // 4p での最初の Hora request は response が欠落している。
+            let mut discards = [
+                if reached { vec![116] } else { vec![] },
+                vec![],
+                vec![48],
+                vec![],
+            ];
+            lines.extend([
+                server_line(r#"{"type":"dahai","actor":2,"pai":"4p"}"#),
+                hora_request_line(10, reached, discards.clone()),
+                server_line(r#"{"type":"tsumo","actor":3,"pai":"?"}"#),
+                server_line(r#"{"type":"dahai","actor":3,"pai":"7p"}"#),
+            ]);
+            discards[3].push(60);
+            lines.extend([
+                hora_request_line(11, reached, discards.clone()),
+                client_line(r#"{"type":"none","request_id":11}"#),
+                server_line(r#"{"type":"tsumo","actor":0,"pai":"6m"}"#),
+                tenpai_draw_request_line(12, reached, 20, "6m", discards),
+            ]);
+
+            let before = replay_capture(&lines, Some(11)).unwrap();
+            assert_eq!(
+                before.scenario.context.history_furiten(),
+                bot_logic::HistoryFuritenFacts {
+                    same_turn: None,
+                    riichi_missed_win: if reached { None } else { Some(false) },
+                }
+            );
+            let after = replay_capture(&lines, Some(12)).unwrap();
+            assert_eq!(
+                after.scenario.context.history_furiten(),
+                bot_logic::HistoryFuritenFacts {
+                    same_turn: Some(true),
+                    riichi_missed_win: Some(reached),
+                }
+            );
+        }
     }
 
     #[test]
