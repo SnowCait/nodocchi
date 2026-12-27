@@ -110,6 +110,9 @@ pub(crate) struct DiscardActionSelection {
     /// 元の候補順を保ち、別の安全候補集合に絞って既存の1手比較で選ぶために再利用する。
     /// 通常打牌の選択そのものには影響しない。
     pub iishanten_evaluations: Vec<DiscardEvaluation>,
+    /// StableOrder の直前まで攻撃評価が完全同値で、horizon ごとの値も確定した合法牌種 (元の候補順)。
+    /// 押し引き判定後の単独リーチ一向聴 Push の safety tie-break にのみ利用する。
+    pub iishanten_stable_order_tied_discards: Vec<TileType>,
 }
 
 impl DiscardActionSelection {
@@ -136,6 +139,7 @@ impl DiscardActionSelection {
             damaten_value: None,
             tenpai_reach_timing: None,
             iishanten_evaluations: Vec::new(),
+            iishanten_stable_order_tied_discards: Vec::new(),
         }
     }
 }
@@ -312,6 +316,54 @@ struct IishantenStableOrderFallback {
     metrics: Vec<IishantenStableOrderFallbackMetrics>,
     /// `UNTIL_RYUKYOKU` で評価した cohort の候補数。発火しなかった局面では 0。
     candidates: usize,
+}
+
+impl IishantenStableOrderFallback {
+    /// 既に評価した fallback cohort のうち、最終 winner と h18 でも同値の牌種を元の順序で返す。
+    /// fallback が確定しなかった cohort を安全度で上書きしない。horizon の値を評価し直さない。
+    fn tied_discards(
+        &self,
+        evaluations: &[DiscardEvaluation],
+        forward: &[ForwardMetrics],
+        selected: Option<usize>,
+    ) -> Vec<TileType> {
+        let Some(winner) = selected else {
+            return Vec::new();
+        };
+        let Some(h18) = self
+            .metrics
+            .get(winner)
+            .and_then(|metric| metric.until_ryukyoku_expected_self_tsumo_value)
+        else {
+            return Vec::new();
+        };
+        let Some(h12) = forward
+            .get(winner)
+            .and_then(|metric| metric.expected_self_tsumo_value)
+        else {
+            return Vec::new();
+        };
+        if self
+            .metrics
+            .iter()
+            .filter(|metric| metric.until_ryukyoku_expected_self_tsumo_value.is_some())
+            .count()
+            != self.candidates
+        {
+            return Vec::new();
+        }
+        let tied: Vec<_> = evaluations
+            .iter()
+            .zip(forward)
+            .zip(&self.metrics)
+            .filter_map(|((evaluation, metric), fallback)| {
+                (fallback.until_ryukyoku_expected_self_tsumo_value == Some(h18)
+                    && metric.expected_self_tsumo_value == Some(h12))
+                .then_some(evaluation.discard)
+            })
+            .collect();
+        if tied.len() < 2 { Vec::new() } else { tied }
+    }
 }
 
 // 打牌選択に使う前方集計値。`evaluations` と同じ順序・同じ件数で、前方評価を
@@ -1094,6 +1146,11 @@ fn selection_from_legal_evaluations(
         // 継続評価をやり直さない。
         tenpai_reach_timing: selected_tenpai.and_then(|value| value.continuation_timing),
         iishanten_evaluations,
+        iishanten_stable_order_tied_discards: stable_order_fallback.tied_discards(
+            &legal.evaluations,
+            tenpai_wait,
+            selected,
+        ),
     }
 }
 
@@ -3502,6 +3559,7 @@ pub(crate) mod tests {
             damaten_value: None,
             tenpai_reach_timing: None,
             iishanten_evaluations: Vec::new(),
+            iishanten_stable_order_tied_discards: Vec::new(),
         };
 
         assert_eq!(selection.action, None);
@@ -7645,6 +7703,48 @@ pub(crate) mod tests {
 
         assert_eq!(selected_discard(&unknown_wall, &actions), "5s");
         assert_eq!(selected_discard(&known_wall, &actions), "9s");
+    }
+
+    #[test]
+    fn safety_tie_break_requires_known_and_equal_values_in_both_horizons() {
+        let (context, actions) = self_tsumo_context(&SELF_TSUMO_FLIP_HAND, "1p", 60);
+        let legal = legal_discard_evaluations(&context, &actions);
+        let evaluations = &legal.evaluations[..4];
+        let forward =
+            [Some(100), Some(100), Some(100), Some(100)].map(|expected_self_tsumo_value| {
+                ForwardMetrics {
+                    expected_self_tsumo_value,
+                    ..Default::default()
+                }
+            });
+        let mut fallback = IishantenStableOrderFallback {
+            candidates: 3,
+            metrics: [Some(200), Some(200), Some(100), None]
+                .into_iter()
+                .map(|until_ryukyoku_expected_self_tsumo_value| {
+                    IishantenStableOrderFallbackMetrics {
+                        until_ryukyoku_expected_self_tsumo_value,
+                    }
+                })
+                .collect(),
+        };
+        assert_eq!(
+            fallback.tied_discards(evaluations, &forward, Some(0)),
+            vec![evaluations[0].discard, evaluations[1].discard]
+        );
+        let mut unknown_forward = forward;
+        unknown_forward[1].expected_self_tsumo_value = None;
+        assert!(
+            fallback
+                .tied_discards(evaluations, &unknown_forward, Some(0))
+                .is_empty()
+        );
+        fallback.metrics[2].until_ryukyoku_expected_self_tsumo_value = None;
+        assert!(
+            fallback
+                .tied_discards(evaluations, &forward, Some(0))
+                .is_empty()
+        );
     }
 
     // production comparator と同じ入力から1向聴 StableOrder fallback を1回求める。

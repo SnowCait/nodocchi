@@ -42,6 +42,7 @@ Final decision
 | --- | --- |
 | `Hora` / `Ryukyoku` / `Reach` | 和了、九種九牌、リーチ |
 | `NormalDiscard` | 通常打牌 selector |
+| `IishantenReachSafetyTieBreak` | 単独リーチ一向聴 Push で、通常打牌と攻撃評価が完全同値かつ厳密に低い R/T の代替打牌 |
 | `DefenseFallback` | リーチ者向け防御 fallback |
 | `OpenHandDefenseFallback` | actionable OpenHandThreat (`Caution` / `Danger`) 向け fallback |
 | `CombinedThreatDefenseFallback` | 複合 threat 向け fallback |

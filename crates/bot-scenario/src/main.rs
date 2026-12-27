@@ -669,6 +669,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn issue_362_iishanten_push_breaks_an_attack_tie_by_exact_ron_risk() {
+        use bot_core::{Agent, AgentActionSource, PushPullMode, PushPullReason};
+        use bot_logic::DiscardComparisonReason;
+
+        let scenario =
+            Scenario::resolve(&read_spec(&scenario_path("issue_362_iishanten_risk_tie")).unwrap())
+                .unwrap();
+        let diagnostic = NodocchiAgent::diagnose(&scenario.context, &scenario.legal_actions);
+        // 3s と 4s は h12 / h18 も含む攻撃評価が完全同値で、従来 StableOrder は 3s。
+        assert_eq!(
+            format::action_label(diagnostic.normal_discard_action.as_ref().unwrap()),
+            "3s"
+        );
+        let normal = diagnostic.normal_discard.as_ref().unwrap();
+        let alternative = normal
+            .candidates
+            .iter()
+            .find(|candidate| candidate.evaluation.discard.to_mjai_string() == "4s")
+            .unwrap();
+        assert_eq!(
+            alternative.comparison_reason,
+            DiscardComparisonReason::StableOrder
+        );
+        let inputs = diagnostic.push_pull_inputs.unwrap();
+        let decision = diagnostic.push_pull_decision.unwrap();
+        assert_eq!(decision.mode, PushPullMode::Push);
+        assert_eq!(
+            decision.reason,
+            PushPullReason::ValuableIishantenAgainstReach
+        );
+        let exact = inputs.iishanten_reach_ron_risk.unwrap().exact.unwrap();
+        assert_eq!(exact.selected.ron_capable_weight, 5_422_107_719);
+        let (discard, risk) = exact.safer_tied_discard.unwrap();
+        assert_eq!(discard.to_mjai_string(), "4s");
+        assert_eq!(risk.tenpai_weight, exact.selected.tenpai_weight);
+        assert!(risk.ron_capable_weight < exact.selected.ron_capable_weight);
+        assert_eq!(format::action_label(&diagnostic.selected_action), "4s");
+        assert_eq!(
+            diagnostic.selected_source,
+            AgentActionSource::IishantenReachSafetyTieBreak
+        );
+        assert_eq!(
+            NodocchiAgent.act(&scenario.context, &scenario.legal_actions),
+            diagnostic.selected_action
+        );
+    }
+
     fn open_hand_regression(name: &str) -> Scenario {
         Scenario::resolve(&read_spec(&scenario_path(name)).unwrap()).unwrap()
     }

@@ -203,7 +203,7 @@ fn ties_share_a_rank_without_the_stable_order_creating_a_difference() {
         (d, evidence(5, 10)),
     ];
 
-    let worst = summarize_iishanten_ron_risk(d, &candidates).unwrap();
+    let worst = summarize_iishanten_ron_risk(d, &candidates, &[]).unwrap();
     assert_eq!(worst.selected_rank, 4);
     assert!(!worst.selected_is_minimum);
     assert_eq!(
@@ -212,12 +212,12 @@ fn ties_share_a_rank_without_the_stable_order_creating_a_difference() {
     );
     assert_eq!(worst.candidate_count, 4);
 
-    let middle = summarize_iishanten_ron_risk(a, &candidates).unwrap();
+    let middle = summarize_iishanten_ron_risk(a, &candidates, &[]).unwrap();
     assert_eq!(middle.selected_rank, 3);
     assert!(!middle.selected_is_minimum);
 
     for tied in [b, c] {
-        let summary = summarize_iishanten_ron_risk(tied, &candidates).unwrap();
+        let summary = summarize_iishanten_ron_risk(tied, &candidates, &[]).unwrap();
         assert_eq!(summary.selected_rank, 1, "{tied:?}");
         assert!(summary.selected_is_minimum, "{tied:?}");
     }
@@ -225,16 +225,49 @@ fn ties_share_a_rank_without_the_stable_order_creating_a_difference() {
     let mut reversed = candidates;
     reversed.reverse();
     assert_eq!(
-        summarize_iishanten_ron_risk(b, &reversed)
+        summarize_iishanten_ron_risk(b, &reversed, &[])
             .unwrap()
             .selected_rank,
         1
     );
     assert_eq!(
-        summarize_iishanten_ron_risk(a, &reversed)
+        summarize_iishanten_ron_risk(a, &reversed, &[])
             .unwrap()
             .selected_rank,
         3
+    );
+}
+
+#[test]
+fn safer_tied_discard_uses_exact_ratios_only_within_the_ordered_attack_cohort() {
+    let [a, b, c, d] = ["1m", "2m", "3m", "4m"].map(tile_type);
+    let candidates = [
+        (a, evidence(3, 10)),
+        (b, evidence(2, 20)),
+        (c, evidence(1, 10)),
+        (d, evidence(0, 10)),
+    ];
+    // d は最小 R/T だが攻撃評価が同値ではない。b, c は同率なので元の cohort 順を保つ。
+    let summary = summarize_iishanten_ron_risk(a, &candidates, &[a, c, b]).unwrap();
+    assert_eq!(summary.minimum, evidence(0, 10));
+    assert_eq!(summary.safer_tied_discard, Some((c, evidence(1, 10))));
+    assert_eq!(
+        summarize_iishanten_ron_risk(a, &candidates, &[a, b, c])
+            .unwrap()
+            .safer_tied_discard,
+        Some((b, evidence(2, 20)))
+    );
+    assert_eq!(
+        summarize_iishanten_ron_risk(b, &candidates, &[b, c])
+            .unwrap()
+            .safer_tied_discard,
+        None
+    );
+    assert_eq!(
+        summarize_iishanten_ron_risk(a, &candidates, &[])
+            .unwrap()
+            .safer_tied_discard,
+        None
     );
 }
 
@@ -345,6 +378,7 @@ fn tenpai_and_two_or_more_shanten_are_not_evaluated() {
             &inputs,
             two_shanten_actions.first(),
             legal.iishanten_discards(),
+            &[],
             &two_shanten_actions,
         ),
         None
@@ -399,16 +433,16 @@ fn an_unavailable_exact_model_is_not_supplemented() {
 fn inconsistent_evidence_is_unavailable_instead_of_clamped() {
     let (a, b) = (tile_type("1m"), tile_type("2m"));
     assert_eq!(
-        summarize_iishanten_ron_risk(a, &[(a, evidence(1, 10)), (b, evidence(11, 10))]),
+        summarize_iishanten_ron_risk(a, &[(a, evidence(1, 10)), (b, evidence(11, 10))], &[]),
         None
     );
     assert_eq!(
-        summarize_iishanten_ron_risk(a, &[(a, evidence(0, 0)), (b, evidence(1, 10))]),
+        summarize_iishanten_ron_risk(a, &[(a, evidence(0, 0)), (b, evidence(1, 10))], &[]),
         None
     );
     // 選択打牌が1向聴候補に無い場合も推測しない。
     assert_eq!(
-        summarize_iishanten_ron_risk(b, &[(a, evidence(1, 10))]),
+        summarize_iishanten_ron_risk(b, &[(a, evidence(1, 10))], &[]),
         None
     );
 }

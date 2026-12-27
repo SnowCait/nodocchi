@@ -136,9 +136,16 @@ exact path を使うのは、**全リーチ者**の exact model が利用可能�
 
 になった場合は、推測で補完せず、partial exact と partial legacy を混在させもせず、**局面全体**を [legacy safety fallback](#legacy-safety-fallback) へ落とします。通常のリーチ局面では exact path を使います。
 
-### 単独リーチ × 1向聴の exact `R/T` 観測 (Push/Pull 用、policy 未接続)
+### 単独リーチ × 1向聴の exact `R/T` 観測と safety tie-break
 
-将来、単独リーチに対する1向聴の Push/Fold policy (exact `R/T` が低い牌だけ押す、1向聴候補の中で相対的に安全な牌だけ押す、など) を検討するため、実戦で exact `R/T` と実放銃の関係を収集します。**現時点では観測だけで、`R/T` を Push/Fold 判断には使いません。**
+将来、単独リーチに対する1向聴の Push/Fold policy (exact `R/T` が低い牌だけ押す、1向聴候補の中で相対的に安全な牌だけ押す、など) を検討するため、実戦で exact `R/T` と実放銃の関係を収集します。`R/T` は Push/Fold 判断には使いません。既存の Push を維持したまま、攻撃評価が完全同値の候補の中で安全度を比較する場合に限って最終打牌に接続します。
+
+#### Push の safety tie-break
+
+- 単独リーチ（Combined ではない）への通常打牌後1向聴が既存 policy で Push になり、Reach / Kan を採用しなかった場合だけ適用します。
+- 通常打牌選択の [完全同値 cohort の h18 fallback](discard-selection.md#完全同値-cohort-の-until_ryukyoku-fallback) が確定し、configured horizon と h18 の期待ツモ支払いが通常打牌と同値の合法候補だけが対象です。攻撃評価の軸は再実装せず、計算済みの cohort を再利用します。
+- その候補の中で通常打牌より厳密に小さい `R/T` があれば、最小比率の候補を最終打牌にします。同率の候補が複数ある場合は通常打牌 selector の元の候補順を保ちます。評価不能、同値、fallback 未確定なら通常打牌のままです。
+- 通常打牌そのものと Push/Fold reason は従来のまま記録し、差し替えた最終 action の source は `IishantenReachSafetyTieBreak` として区別します。攻撃値の閾値、他の threat、Call / Kan policy は変更しません。
 
 #### 対象
 
@@ -172,6 +179,7 @@ exact path を使うのは、**全リーチ者**の exact model が利用可能�
 | `exact.selected_rank` | 選択打牌の risk 順位 (1 始まり) |
 | `exact.candidate_count` | exact 評価できた1向聴候補の牌種数 (選択打牌を含む) |
 | `exact.selected_is_minimum` | 選択打牌が最小 `R/T` と同率か |
+| `exact.safer_tied_discard` | 攻撃評価完全同値 cohort 内の、通常打牌より厳密に低い `R/T` の最善候補とその evidence。なければ `None` |
 
 比率の比較はすべて `RonRiskEvidence::compare_ratio()` の cross multiplication で行い、浮動小数点を production truth にしません。順位は「`R/T` が選択打牌より厳密に小さい候補の数 + 1」で、同率の候補は同じ順位です。合法 action の並び順などの安定順序を risk 差として扱いません。
 
@@ -179,14 +187,14 @@ exact path を使うのは、**全リーチ者**の exact model が利用可能�
 
 exact model が unsupported、`T == 0`、`R > T` などの model invariant との矛盾、exact ratio comparison 不能のいずれかなら `exact` は `None` (unavailable) です。スジ・壁・字牌の見え枚数などから `R/T` を補完しません。対象局面であることと unavailable であることは区別して残ります。
 
-#### 判断には使わない
+#### 変更しない判断
 
-summary は観測値だけで、次は変わりません。exact `R/T` を計算した結果によって最終 action が変わることはありません。
+上記の safety tie-break を除き、次の判断は変わりません。
 
 - `decide_push_pull()` の結論 (mode / reason)
 - 1向聴の ExpectedSelfTsumoValue threshold (子リーチ 1,000 点 / 親リーチ 1,500 点)
 - 通常打牌 selection
-- Reach / Damaten、Defense、Call
+- Reach / Damaten、Defense、Call、Kan
 - Combined threat と複数リーチに対する1向聴の一律 `Fold`
 
 #### integer evidence とログ
@@ -203,6 +211,7 @@ source of truth は整数の `R` / `T` で、百分率は表示専用です。`R
 | `iishanten_reach_ron_risk_selected_rank` | 選択打牌の risk 順位 |
 | `iishanten_reach_ron_risk_candidate_count` | exact 評価できた1向聴候補数 |
 | `iishanten_reach_ron_risk_selected_is_minimum` | 選択打牌が最小 `R/T` と同率か |
+| `iishanten_reach_ron_risk_safer_tied_discard` / `..._safer_tied_ron_capable_weight` / `..._safer_tied_tenpai_weight` | 攻撃評価が完全同値のより安全な候補と `R` / `T`。実際の採用は最終 action source で確認 |
 | `iishanten_reach_ron_risk_selected_suji_safety_rank` | リーチ者に対する選択打牌の `SujiSafetyRank` (字牌は `None`) |
 | `iishanten_reach_ron_risk_selected_wall_rank` | 選択打牌の `WallRank` |
 

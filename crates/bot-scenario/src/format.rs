@@ -2006,6 +2006,17 @@ fn format_push_pull(
             ));
         }
 
+        if let Some(risk) = inputs.iishanten_reach_ron_risk
+            && let Some(exact) = risk.exact
+            && let Some((tile, evidence)) = exact.safer_tied_discard
+        {
+            lines.push(format!(
+                "  safer attack-equivalent iishanten discard: {} (R/T: {} / {}; normal {}: {} / {})",
+                tile.to_mjai_string(), evidence.ron_capable_weight, evidence.tenpai_weight,
+                risk.selected_discard.to_mjai_string(), exact.selected.ron_capable_weight, exact.selected.tenpai_weight,
+            ));
+        }
+
         match inputs.offense.as_ref() {
             None => lines.push(format!("  offense: {NONE}")),
             Some(offense) => {

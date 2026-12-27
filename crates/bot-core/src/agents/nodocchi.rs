@@ -1,4 +1,4 @@
-use crate::action::{LegalAction, prefer_black_five_for_action};
+use crate::action::{LegalAction, prefer_black_five_for_action, preferred_dahai_action_for_type};
 use crate::agent::Agent;
 use crate::call_decision::{CallDecisionDiagnostic, evaluate_call_decision};
 use crate::combined_defense::CombinedDefenseCategory;
@@ -47,6 +47,8 @@ pub enum AgentActionSource {
     Reach,
     Kan,
     NormalDiscard,
+    /// 単独リーチ一向聴 Push の通常打牌と完全同値で、より低い exact R/T の代替打牌。
+    IishantenReachSafetyTieBreak,
     DefenseFallback(DefenseFallbackKind),
     OpenHandDefenseFallback(OpenHandDefenseCategory),
     CombinedThreatDefenseFallback(CombinedDefenseCategory),
@@ -64,6 +66,7 @@ impl AgentActionSource {
             AgentActionSource::Reach => "Reach",
             AgentActionSource::Kan => "Kan",
             AgentActionSource::NormalDiscard => "NormalDiscard",
+            AgentActionSource::IishantenReachSafetyTieBreak => "IishantenReachSafetyTieBreak",
             AgentActionSource::DefenseFallback(_) => "DefenseFallback",
             AgentActionSource::OpenHandDefenseFallback(_) => "OpenHandDefenseFallback",
             AgentActionSource::CombinedThreatDefenseFallback(_) => "CombinedThreatDefenseFallback",
@@ -339,14 +342,15 @@ impl NodocchiAgent {
             discard_selection.tenpai_offense_value,
             legal_actions,
         );
-        // 単独リーチ × 1向聴の exact R/T は将来の Push/Fold policy のための観測値。対象局面では
-        // logging の有無にかかわらず評価するが、押し引きの結論と action 選択は読まない。
+        // 単独リーチ × 1向聴の exact R/T。押し引き判定には使わず、既存の完全同値 cohort に限って
+        // Push の最終打牌を選ぶ場合に再利用する。
         inputs.iishanten_reach_ron_risk = timing.measure_iishanten_reach_ron_risk(|| {
             iishanten_reach_ron_risk(
                 ctx,
                 &inputs,
                 discard_selection.action.as_ref(),
                 discard_selection.iishanten_discards(),
+                &discard_selection.iishanten_stable_order_tied_discards,
                 legal_actions,
             )
         });
@@ -574,7 +578,8 @@ impl NodocchiAgent {
     // - Fold:    Kan → 防御 fallback → 通常打牌(Reach は検討しない)
     //
     // 現在の押し引き policy は Neutral を返さないが、action 順序としては維持している。
-    // Push の順序は threat の種類で変えない。安全牌を通常打牌より優先するのは Fold の場合だけ。
+    // Push の順序は threat の種類で変えない。通常打牌が完全同値であれば単独リーチ一向聴に限り
+    // 既存の R/T によって選び直すが、Reach / Kan の優先順位は変えない。
     //
     // リーチ判断と通常打牌・押し引きは同じ `discard_selection` を参照する。リーチのために打牌を
     // 選び直したり、待ちを別経路で計算し直したりしない。検討した場合の判断内訳は `reach` へ
@@ -637,6 +642,17 @@ impl NodocchiAgent {
                     return Some(selected);
                 }
 
+                if let Some((discard, _)) = inputs
+                    .iishanten_reach_ron_risk
+                    .and_then(|risk| risk.exact)
+                    .and_then(|exact| exact.safer_tied_discard)
+                    && let Some(action) = preferred_dahai_action_for_type(legal_actions, discard)
+                {
+                    return Some((
+                        action.clone(),
+                        AgentActionSource::IishantenReachSafetyTieBreak,
+                    ));
+                }
                 if let Some(action) = normal_discard {
                     return Some((action.clone(), AgentActionSource::NormalDiscard));
                 }
@@ -5802,9 +5818,9 @@ mod tests {
             single_reach_iishanten_context, single_reach_iishanten_push_context,
         };
 
-        // 単独リーチ × 1向聴の exact R/T は観測値で、押し引きの結論も最終 action も変えない。
+        // 安全度 tie-break の候補がない既存 fixture では最終 action も変えない。
         #[test]
-        fn the_exact_summary_does_not_change_the_push_pull_decision_or_the_final_action() {
+        fn without_a_safety_tie_break_the_exact_summary_does_not_change_the_decision() {
             let mut agent = NodocchiAgent;
             let actions =
                 dahai_actions_for(&SINGLE_REACH_IISHANTEN_HAND, SINGLE_REACH_IISHANTEN_DRAWN);
@@ -5862,20 +5878,7 @@ mod tests {
         }
 
         #[test]
-        fn only_the_log_reads_the_exact_summary() {
-            let production = include_str!("nodocchi.rs")
-                .split("#[cfg(test)]")
-                .next()
-                .unwrap();
-            let action_selection = production
-                .split("fn select_action_for_push_pull_mode(")
-                .nth(1)
-                .unwrap()
-                .split("fn select_kan(")
-                .next()
-                .unwrap();
-            assert!(!action_selection.contains("iishanten_reach_ron_risk"));
-
+        fn push_pull_does_not_read_the_exact_summary() {
             let push_pull = include_str!("../push_pull.rs")
                 .split("#[cfg(test)]")
                 .next()

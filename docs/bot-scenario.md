@@ -1308,7 +1308,7 @@ Slowest requests
 
 `iishanten stable fallback triggered` は1向聴 StableOrder fallback が発火した request 数、`candidate count` はそれらの request で `UNTIL_RYUKYOKU` 評価した cohort の候補数の合計、`elapsed` はその評価時間 (`stable_fallback`) の合計です。
 
-`single-reach iishanten exact ron-risk` は [単独リーチ × 1向聴の exact `R/T` 観測](ai/defense.md#単独リーチ--1向聴の-exact-rt-観測-pushpull-用policy-未接続) の計測です。`targets` は対象局面 (他家リーチちょうど1人・Combined threat ではない・通常打牌後ちょうど1向聴) として exact evaluation を行った request 数、`available` はそのうち summary を得た request 数、`elapsed` / `max` は対象 request の評価時間の合計と最大です。request ごとの値は `post_discard` の括弧内の `iishanten_reach_ron_risk` で、`post_discard` の内訳です。対象外の request では対象判定だけで終わるため、ほぼ 0 になります。
+`single-reach iishanten exact ron-risk` は [単独リーチ × 1向聴の exact `R/T` 観測](ai/defense.md#単独リーチ--1向聴の-exact-rt-観測と-safety-tie-break) の計測です。`targets` は対象局面 (他家リーチちょうど1人・Combined threat ではない・通常打牌後ちょうど1向聴) として exact evaluation を行った request 数、`available` はそのうち summary を得た request 数、`elapsed` / `max` は対象 request の評価時間の合計と最大です。request ごとの値は `post_discard` の括弧内の `iishanten_reach_ron_risk` で、`post_discard` の内訳です。対象外の request では対象判定だけで終わるため、ほぼ 0 になります。
 
 percentile は nearest-rank です。昇順に並べた `n` 件について順位 `ceil(p / 100 * n)` の値をそのまま採用し、補間しません。threshold の件数は閾値を厳密に超えた request だけを数えます。`selected` は計測した production decision そのものです。
 
