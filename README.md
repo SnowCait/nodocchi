@@ -7,6 +7,7 @@ RiichiLab と地鳳へ接続する client、打牌・副露・リーチ・押し
 ## 主な機能
 
 - [RiichiLab 接続](docs/riichilab.md)
+- [ローカル対局](docs/local-play.md)
 - [地鳳接続](docs/chiihou.md)
 - [`NodocchiAgent` を中心とした麻雀 AI](docs/ai/overview.md)
 - [`bot-scenario` による局面解析](docs/bot-scenario.md)

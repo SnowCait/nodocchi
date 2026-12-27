@@ -2,6 +2,7 @@
 name = "riichilab-client"
 version.workspace = true
 edition.workspace = true
+default-run = "riichilab-client"
 
 [features]
 test-support = []
