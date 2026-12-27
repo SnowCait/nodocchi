@@ -518,6 +518,8 @@ pub enum PushPullReason {
     WeakTenpaiAgainstReach,
     /// ExpectedSelfTsumoValue が threshold 以上なので一向聴から押す。
     ValuableIishantenAgainstReach,
+    /// 通常打牌として選択した一向聴打牌が単独リーチ者への現物なので押す。
+    SafeIishantenAgainstReach,
     IishantenAgainstReach,
     TwoOrMoreShantenAgainstReach,
     MissingOffenseAgainstHighOpenHand,
@@ -885,7 +887,7 @@ struct ThreatReasons {
     weak_tenpai: PushPullReason,
     valuable_iishanten: PushPullReason,
     /// 選択した通常打牌が全 threat target に hard-safe な一向聴で押すときの reason。
-    /// actionable OpenHandThreat 単独だけが持ち、Reach / Combined は `None` でこの例外を使わない。
+    /// Reach / actionable OpenHandThreat 単独が持つ。複数リーチ・Combined は一向聴の早期 Fold で除外する。
     safe_iishanten: Option<PushPullReason>,
     iishanten: PushPullReason,
     /// 選択した通常打牌が全 threat target に hard-safe な、打牌後ちょうど二向聴で押すときの
@@ -903,7 +905,7 @@ impl ThreatKind {
                 safe_tenpai: PushPullReason::SafeTenpaiAgainstReach,
                 weak_tenpai: PushPullReason::WeakTenpaiAgainstReach,
                 valuable_iishanten: PushPullReason::ValuableIishantenAgainstReach,
-                safe_iishanten: None,
+                safe_iishanten: Some(PushPullReason::SafeIishantenAgainstReach),
                 iishanten: PushPullReason::IishantenAgainstReach,
                 safe_two_shanten: None,
                 two_or_more_shanten: PushPullReason::TwoOrMoreShantenAgainstReach,
@@ -1134,9 +1136,9 @@ fn is_valuable_iishanten(offense: &PushPullOffenseState, inputs: &PushPullInputs
 /// 場合は、打牌後が強いテンパイのときと、他家リーチ1人だけまたは actionable OpenHandThreat 単独に
 /// 対する一向聴で十分な攻撃価値を確認できたときだけ押し、それ以外は降りる。ただし通常打牌として選んだテンパイ打牌そのものが現在の全 threat target に
 /// hard-safe な場合、または他家リーチがなく actionable target がすべて `Caution` なら、
-/// テンパイの強さを問わず押す。また actionable OpenHandThreat 単独では、通常打牌として選んだ一向聴
-/// 打牌そのものが全 actionable target に hard-safe なら、ExpectedSelfTsumoValue が threshold 未満でも
-/// 押し、打牌後がちょうど二向聴でも選択打牌が全 actionable target に hard-safe なら押す。
+/// テンパイの強さを問わず押す。また単独リーチ / actionable OpenHandThreat 単独では、通常打牌として
+/// 選んだ一向聴打牌そのものが全 threat target に hard-safe なら、ExpectedSelfTsumoValue が threshold 未満でも
+/// 押す。actionable OpenHandThreat 単独では、打牌後がちょうど二向聴でも選択打牌が全 target に hard-safe なら押す。
 ///
 /// | 自分の状態 | mode |
 /// | --- | --- |
@@ -1146,7 +1148,7 @@ fn is_valuable_iishanten(offense: &PushPullOffenseState, inputs: &PushPullInputs
 /// | Combined threat に対する一向聴 | `Fold` (攻撃価値によらない) |
 /// | 他家リーチ2人以上 (Combined でない) に対する一向聴 | `Fold` (攻撃価値によらない) |
 /// | 他家リーチ1人だけ / actionable OpenHandThreat 単独で ExpectedSelfTsumoValue が threshold 以上の一向聴 | `Push` |
-/// | actionable OpenHandThreat 単独で、選択打牌が全 actionable target に hard-safe な一向聴 | `Push` |
+/// | 単独リーチ / actionable OpenHandThreat 単独で、選択打牌が全 threat target に hard-safe な一向聴 | `Push` |
 /// | それ以外の一向聴 | `Fold` |
 /// | actionable OpenHandThreat 単独で、選択打牌が全 actionable target に hard-safe なちょうど二向聴 | `Push` |
 /// | それ以外の二向聴以上 | `Fold` |
@@ -1160,10 +1162,9 @@ fn is_valuable_iishanten(offense: &PushPullOffenseState, inputs: &PushPullInputs
 /// actionable OpenHandThreat 単独に限り、`Danger` が1人でもいれば適用しない。`Present` の相手は
 /// threat に数えない。
 ///
-/// 一向聴の選択打牌 hard-safe 例外は actionable OpenHandThreat 単独だけに適用し、reason は
-/// `SafeIishantenAgainstHighOpenHand` になる。ExpectedSelfTsumoValue の条件を先に評価するので、
-/// 両方を満たす場合は `ValuableIishantenAgainstHighOpenHand` のまま。他家リーチ1人だけの一向聴には
-/// この例外を適用せず、ExpectedSelfTsumoValue の threshold だけで判断する。Combined threat の一向聴は
+/// 一向聴の選択打牌 hard-safe 例外は単独リーチ / actionable OpenHandThreat 単独に適用し、reason は
+/// `SafeIishantenAgainstReach` / `SafeIishantenAgainstHighOpenHand` になる。ExpectedSelfTsumoValue の条件を
+/// 先に評価するので、両方を満たす場合は対応する `ValuableIishantenAgainst*` のまま。Combined threat の一向聴は
 /// ExpectedSelfTsumoValue も hard-safe fact も見ず、常に `IishantenAgainstCombinedThreat` で降りる。
 /// 他家リーチ2人以上の一向聴も同様に、常に `IishantenAgainstReach` で降りる。テンパイではリーチ者数で
 /// policy を変えない。
@@ -1246,8 +1247,8 @@ pub fn decide_push_pull(inputs: &PushPullInputs) -> PushPullDecision {
     }
 
     // 4. 一向聴。Combined threat と他家リーチ2人以上には攻撃価値によらず降りる。他家リーチ1人だけ /
-    // actionable OpenHandThreat 単独では攻撃価値を確認できた場合と、actionable OpenHandThreat 単独で
-    // 選択打牌が全 actionable target に hard-safe な場合だけ押す。Reach は safe_iishanten を持たない。
+    // actionable OpenHandThreat 単独では、攻撃価値を確認できた場合と、選択打牌が全 threat target に
+    // hard-safe な場合に押す。
     if offense.min_shanten_after_discard == 1 {
         let (mode, reason) =
             if !iishanten_uses_expected_self_tsumo_value(threat, inputs.opponent_reach_count) {
@@ -4618,12 +4619,9 @@ mod tests {
     }
 
     #[test]
-    fn the_hard_safe_selected_discard_exception_is_not_used_outside_tenpai_against_a_reach() {
-        // リーチ者に対しては hard-safe でも打牌後が一向聴・二向聴ならこの例外では押さない。
-        for (shanten, reason) in [
-            (1, PushPullReason::IishantenAgainstReach),
-            (2, PushPullReason::TwoOrMoreShantenAgainstReach),
-        ] {
+    fn hard_safe_selected_discard_still_folds_at_two_or_more_shanten_against_a_reach() {
+        // リーチ者に対しては hard-safe でも打牌後が二向聴以上なら押さない。
+        for shanten in [2, 3] {
             assert_decision(
                 &with_selected_normal_discard_hard_safe(inputs(
                     1,
@@ -4631,7 +4629,7 @@ mod tests {
                     Some(offense(shanten, 20, 5)),
                 )),
                 PushPullMode::Fold,
-                reason,
+                PushPullReason::TwoOrMoreShantenAgainstReach,
             );
         }
     }
@@ -6081,35 +6079,46 @@ mod tests {
     }
 
     #[test]
-    fn a_hard_safe_selected_iishanten_discard_against_a_reach_does_not_push() {
-        // Reach 単独の一向聴は ExpectedSelfTsumoValue の threshold だけで判断する。
-        for (dealer_reacher, points, mode, reason) in [
-            (
-                false,
-                999,
-                PushPullMode::Fold,
-                PushPullReason::IishantenAgainstReach,
-            ),
-            (
-                true,
-                1_499,
-                PushPullMode::Fold,
-                PushPullReason::IishantenAgainstReach,
-            ),
-            (
-                false,
-                1_000,
-                PushPullMode::Push,
-                PushPullReason::ValuableIishantenAgainstReach,
-            ),
-        ] {
-            let offense =
-                iishanten_offense_with_expected_self_tsumo_value(Some(self_tsumo_points(points)));
-            assert_decision(
-                &with_selected_normal_discard_hard_safe(inputs(1, dealer_reacher, Some(offense))),
-                mode,
-                reason,
-            );
+    fn a_hard_safe_selected_iishanten_discard_against_a_single_reach_pushes() {
+        // 親子によらず、攻撃価値が閾値未満または unknown でも選択打牌が現物なら押す。
+        // 閾値を満たしているときは従来どおり攻撃価値による reason を優先する。
+        for (dealer_reacher, threshold) in [(false, 1_000), (true, 1_500)] {
+            for self_dealer in [false, true] {
+                for (value, mode, reason) in [
+                    (
+                        None,
+                        PushPullMode::Push,
+                        PushPullReason::SafeIishantenAgainstReach,
+                    ),
+                    (
+                        Some(self_tsumo_points(0)),
+                        PushPullMode::Push,
+                        PushPullReason::SafeIishantenAgainstReach,
+                    ),
+                    (
+                        Some(self_tsumo_points(threshold - 1)),
+                        PushPullMode::Push,
+                        PushPullReason::SafeIishantenAgainstReach,
+                    ),
+                    (
+                        Some(self_tsumo_points(threshold)),
+                        PushPullMode::Push,
+                        PushPullReason::ValuableIishantenAgainstReach,
+                    ),
+                ] {
+                    let offense = iishanten_offense_with_expected_self_tsumo_value(value);
+                    assert_decision(
+                        &with_selected_normal_discard_hard_safe(inputs_with_dealer(
+                            1,
+                            dealer_reacher,
+                            self_dealer,
+                            Some(offense),
+                        )),
+                        mode,
+                        reason,
+                    );
+                }
+            }
         }
     }
 
