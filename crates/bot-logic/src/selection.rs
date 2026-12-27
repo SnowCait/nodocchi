@@ -788,8 +788,8 @@ fn best_candidate_view_index(candidates: &[DiscardSelectionCandidateView]) -> Op
 
 // production comparator の winner と既存の全軸で完全同値な1向聴候補の index (列挙順)。
 //
-// winner が1向聴でない場合と、完全同値な候補が winner だけの場合は空。完全同値は各候補の値
-// だけで決まる同値関係なので、列挙順を変えても同じ集合になる。
+// winner が1向聴でない場合と、この比較が同値になる候補が winner だけの場合は空。
+// ここは暫定 winner との比較であり、条件付きの比較軸があるため cohort 内の任意の2候補が同値とは限らない。
 fn iishanten_stable_order_cohort_of_views(
     candidates: &[DiscardSelectionCandidateView],
     winner: usize,
@@ -878,6 +878,26 @@ pub fn best_discard_selection_index_with_stable_order_fallback(
     three_shanten_metrics: &[ThreeShantenMetrics],
     fallback: &[IishantenStableOrderFallbackMetrics],
 ) -> Option<usize> {
+    stable_order_fallback_selection(
+        evaluations,
+        forward_metrics,
+        current_tenpai_metrics,
+        two_shanten_metrics,
+        three_shanten_metrics,
+        fallback,
+    )
+    .0
+}
+
+// 軸解決と h18 fallback 後の comparator 入力を共有する。index だけ必要な caller では同値候補を求めない。
+fn stable_order_fallback_selection<'a>(
+    evaluations: &'a [DiscardEvaluation],
+    forward_metrics: &[ForwardMetrics],
+    current_tenpai_metrics: &[CurrentTenpaiMetrics],
+    two_shanten_metrics: &[TwoShantenMetrics],
+    three_shanten_metrics: &[ThreeShantenMetrics],
+    fallback: &[IishantenStableOrderFallbackMetrics],
+) -> (Option<usize>, Vec<DiscardSelectionCandidateView<'a>>) {
     let mut candidates = resolved_selection_candidate_views(
         &evaluation_views(evaluations),
         forward_metrics,
@@ -885,7 +905,57 @@ pub fn best_discard_selection_index_with_stable_order_fallback(
         two_shanten_metrics,
         three_shanten_metrics,
     );
-    select_with_iishanten_stable_order_fallback(&mut candidates, fallback)
+    let selected = select_with_iishanten_stable_order_fallback(&mut candidates, fallback);
+    (selected, candidates)
+}
+
+/// 最善 index と、h18 fallback 適用後もその最善候補と全攻撃軸で完全同値の候補 index (元の順序)。
+/// h12 / h18 が確定・同値で、最終 winner と既存 comparator が StableOrder になる候補だけを返す。
+/// h12 の暫定 winner と同値でも最終 winner との比較で決着する場合があるため、最終的な比較を使う。
+pub fn best_discard_selection_with_stable_order_ties(
+    evaluations: &[DiscardEvaluation],
+    forward_metrics: &[ForwardMetrics],
+    current_tenpai_metrics: &[CurrentTenpaiMetrics],
+    two_shanten_metrics: &[TwoShantenMetrics],
+    three_shanten_metrics: &[ThreeShantenMetrics],
+    fallback: &[IishantenStableOrderFallbackMetrics],
+) -> (Option<usize>, Vec<usize>) {
+    let (selected, candidates) = stable_order_fallback_selection(
+        evaluations,
+        forward_metrics,
+        current_tenpai_metrics,
+        two_shanten_metrics,
+        three_shanten_metrics,
+        fallback,
+    );
+    let Some(winner) = selected else {
+        return (selected, Vec::new());
+    };
+    let Some(h12) = forward_metrics
+        .get(winner)
+        .and_then(|metrics| metrics.expected_self_tsumo_value)
+    else {
+        return (selected, Vec::new());
+    };
+    let Some(h18) = candidates[winner].until_ryukyoku_expected_self_tsumo_value else {
+        return (selected, Vec::new());
+    };
+    // h18 は全 cohort の値が確定して実際に fallback が適用された場合のみ view に入る。
+    let tied: Vec<_> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, candidate)| {
+            (forward_metrics
+                .get(index)
+                .and_then(|metrics| metrics.expected_self_tsumo_value)
+                == Some(h12)
+                && candidate.until_ryukyoku_expected_self_tsumo_value == Some(h18)
+                && compare_discard_selection_candidate_views(candidate, &candidates[winner])
+                    == DiscardComparison::STABLE_ORDER)
+                .then_some(index)
+        })
+        .collect();
+    (selected, if tied.len() < 2 { Vec::new() } else { tied })
 }
 
 /// 現在聴牌 cohort の恒常フリテン分類。
@@ -3464,6 +3534,72 @@ mod tests {
                 &candidates_of(&evaluations, &metrics)[0],
             ),
             DiscardComparison::STABLE_ORDER
+        );
+    }
+
+    #[test]
+    fn final_stable_order_ties_are_not_inferred_from_the_provisional_h12_winner() {
+        // 通常形以外の一向聴は IishantenShape 軸を適用しない。暫定 winner に対する同値が
+        // 最終 winner に対する同値になるとは限らない。
+        let mut a = evaluation("1m", 1, &[("3p", 3), ("6p", 3)]);
+        a.shanten_after_discard = EffectiveShanten::Concealed(Shanten {
+            standard: 2,
+            chiitoitsu: 1,
+            kokushi: 127,
+        });
+        a.acceptance_after_discard.current = a.shanten_after_discard;
+        let mut b = evaluation("2m", 1, &[("3p", 3), ("6p", 3)]);
+        b.standard_iishanten_shape_after_discard = IishantenShape::Complete;
+        let mut c = evaluation("3m", 1, &[("3p", 3), ("6p", 3)]);
+        c.standard_iishanten_shape_after_discard = IishantenShape::Weak;
+        let mut d = b.clone();
+        d.discard = tile("4m");
+        let evaluations = [a, b, c, d];
+        let mut metrics = [self_tsumo_metrics(metric(46, 22), Some(300), Some(100)); 4];
+        let fallback = fallback_of(&[Some(10), Some(20), Some(20), Some(20)]);
+        assert_eq!(cohort_of(&evaluations, &metrics), vec![0, 1, 2, 3]);
+        assert_eq!(
+            reasons_with_fallback(&evaluations, &metrics, &fallback)[2],
+            DiscardComparisonReason::IishantenShape
+        );
+        assert_eq!(
+            best_discard_selection_with_stable_order_ties(
+                &evaluations,
+                &metrics,
+                &[],
+                &[],
+                &[],
+                &fallback
+            ),
+            (Some(1), vec![1, 3])
+        );
+        // h12 が未確定なら、既存の攻撃比較が同値でも safety tie-break は行わない。
+        metrics[3].expected_self_tsumo_value = None;
+        assert_eq!(
+            best_discard_selection_with_stable_order_ties(
+                &evaluations,
+                &metrics,
+                &[],
+                &[],
+                &[],
+                &fallback
+            )
+            .1,
+            Vec::<usize>::new()
+        );
+        metrics[3].expected_self_tsumo_value = Some(100);
+        // cohort の h18 が1件でも未確定なら既存 fallback 自体が無効になる。
+        let fallback = fallback_of(&[Some(10), Some(20), None, Some(20)]);
+        assert_eq!(
+            best_discard_selection_with_stable_order_ties(
+                &evaluations,
+                &metrics,
+                &[],
+                &[],
+                &[],
+                &fallback
+            ),
+            (Some(0), Vec::new())
         );
     }
 

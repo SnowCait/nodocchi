@@ -143,7 +143,7 @@ exact path を使うのは、**全リーチ者**の exact model が利用可能�
 #### Push の safety tie-break
 
 - 単独リーチ（Combined ではない）への通常打牌後1向聴が既存 policy で Push になり、Reach / Kan を採用しなかった場合だけ適用します。
-- 通常打牌選択の [完全同値 cohort の h18 fallback](discard-selection.md#完全同値-cohort-の-until_ryukyoku-fallback) が確定し、configured horizon と h18 の期待ツモ支払いが通常打牌と同値の合法候補だけが対象です。攻撃評価の軸は再実装せず、計算済みの cohort を再利用します。
+- 通常打牌選択の [完全同値 cohort の h18 fallback](discard-selection.md#完全同値-cohort-の-until_ryukyoku-fallback) が確定し、configured horizon と h18 の期待ツモ支払いが通常打牌と同値の合法候補だけが対象です。攻撃評価の軸は再実装せず、h18 fallback 後の最終 winner との既存 comparator の結果が StableOrder であることも確認します。
 - その候補の中で通常打牌より厳密に小さい `R/T` があれば、最小比率の候補を最終打牌にします。同率の候補が複数ある場合は通常打牌 selector の元の候補順を保ちます。評価不能、同値、fallback 未確定なら通常打牌のままです。
 - 通常打牌そのものと Push/Fold reason は従来のまま記録し、差し替えた最終 action の source は `IishantenReachSafetyTieBreak` として区別します。攻撃値の閾値、他の threat、Call / Kan policy は変更しません。
 
