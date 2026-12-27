@@ -95,6 +95,7 @@ Caution-only で通常打牌後がテンパイ (`min_shanten_after_discard <= 0`
 | リーチ者2人以上の Riichi threat に対する一向聴 (攻撃価値・hard-safe によらない) | `Fold` | `IishantenAgainstReach` |
 | リーチ者1人の Riichi threat / actionable OpenHandThreat 単独で ExpectedSelfTsumoValue が threshold 以上の一向聴 | `Push` | `ValuableIishantenAgainstReach` / `ValuableIishantenAgainstHighOpenHand` |
 | 単独リーチ / actionable OpenHandThreat 単独で、選択した一向聴打牌が全 threat target に hard-safe | `Push` | `SafeIishantenAgainstReach` / `SafeIishantenAgainstHighOpenHand` |
+| actionable OpenHandThreat 単独で、選択した一向聴打牌の全 target への exact R/T が0 | `Push` | `ZeroRonRiskIishantenAgainstHighOpenHand` |
 | それ以外の一向聴 | `Fold` | `IishantenAgainst*` |
 | actionable OpenHandThreat 単独で、選択したちょうど二向聴の打牌が全 actionable target に hard-safe | `Push` | `SafeTwoShantenAgainstHighOpenHand` |
 | それ以外の二向聴以上 | `Fold` | `TwoOrMoreShantenAgainst*` |
@@ -226,6 +227,16 @@ ExpectedSelfTsumoValue はテンパイの残枚数加重合計とは別の数値
 ExpectedSelfTsumoValue の条件を先に評価するので、両方を満たす場合は対応する `ValuableIishantenAgainst*` のままです。hard-safe の判定はテンパイの [選択打牌の hard-safe 例外](#選択打牌の-hard-safe-例外) と同じ fact をそのまま使い、手牌内の別の安全牌は根拠にしません。新しい threshold・倍率・受け入れ枚数・一向聴形の条件も加えません。
 
 単独リーチの場合はそのリーチ者への現物が根拠です。exact R/T が0と表示されても、それだけでは hard-safe とみなしません。リーチ者2人以上の Riichi threat と Combined threat の一向聴は一律 `Fold` です ([複数リーチの一向聴](#複数リーチの一向聴) / [Combined threat の一向聴](#combined-threat-の一向聴))。二向聴は下の [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) を参照してください。
+
+## 副露脅威単独の一向聴における exact R/T と安全な代替打牌
+
+通常打牌後がちょうど一向聴で、他家リーチがなく actionable OpenHandThreat のみが存在し、既存条件では Fold になるときだけ、既存 OpenHand 防御の conditional-tenpai exact model を評価します。
+
+- 通常打牌について全 actionable target の整数 evidence が `R == 0 && T > 0` なら `Push` / `ZeroRonRiskIishantenAgainstHighOpenHand` とします。百分率表示の丸め、model unavailable、正の R は0扱いしません。既存の攻撃価値・hard-safe の Push reason は優先します。
+- それでも Fold の場合、合法な一向聴維持打牌から全対象 hard-safe の候補を優先し、なければ全対象 exact R/T=0 の候補を優先します。同じ群では既存の1手打牌比較を使います。通常打牌と押し引き reason は元の判断を保持し、実際の打牌は OpenHand 防御 fallback として選びます。
+- どちらもない場合は従来の防御 fallback です。exact model の unavailable 時は exact 例外を使わず、hard-safe な代替候補だけを選べます。同じ局面の exact vectors は再利用します。
+
+これは今の巡に切る牌の条件付きモデル上のロン危険度であり、実放銃率や他の非 actionable 相手の安全性を保証しません。リーチ・Combined、テンパイ、二向聴以上、鳴き後の押し引き、暗槓 gate、攻撃価値 threshold は変更しません。
 
 ## 二向聴の選択打牌 hard-safe 例外
 

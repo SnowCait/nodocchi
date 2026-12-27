@@ -412,6 +412,9 @@ Push/Pull
 
 `SafeIishantenAgainstHighOpenHand` は、High OpenHandThreat 単独の局面で、通常打牌 selector が選んだ打牌後が一向聴で、その打牌そのものが全 `High` target に hard-safe だったため ExpectedSelfTsumoValue の threshold 未満でも押した、という reason です。threshold を満たして押した `ValuableIishantenAgainstHighOpenHand` とは区別されます。Riichi threat と Combined threat の一向聴にはこの reason は出ません。意味は [一向聴の選択打牌 hard-safe 例外](ai/push-pull.md#一向聴の選択打牌-hard-safe-例外) を参照してください。
 
+`ZeroRonRiskIishantenAgainstHighOpenHand` は、通常打牌後が一向聴の actionable OpenHandThreat 単独局面で、既存条件では Fold だが通常打牌の全対象 exact R/T が0（整数 R=0、T>0）だったため Push した reason です。Fold のまま安全な一向聴代替打牌を選んだ場合は従来どおり OpenHandDefenseFallback として診断し、元の通常打牌は保持します。ログの `selected_normal_discard_open_hand_exact_zero_risk` は未評価・モデル unavailable の場合 None です。
+
+
 `SafeTwoShantenAgainstHighOpenHand` は、High OpenHandThreat 単独の局面で、通常打牌 selector が選んだ打牌後がちょうど二向聴で、その打牌そのものが全 `High` target に hard-safe だったため押した、という reason です。根拠は相手の推定打点ではなく選択打牌の hard-safe fact だけです。hard-safe でない二向聴と三向聴以上は `TwoOrMoreShantenAgainstHighOpenHand` のままで、Riichi threat と Combined threat の二向聴にはこの reason は出ません。意味は [二向聴の選択打牌 hard-safe 例外](ai/push-pull.md#二向聴の選択打牌-hard-safe-例外) を参照してください。
 
 `tenpai offense value` は打牌後テンパイを攻撃継続した場合の確定打点です。`offense mode` は既リーチ / これからリーチする手 (`Reach`) かダマにする手 (`Damaten`) か (自分が既リーチかを判断できない場合は `Unknown`)、`weighted average` は生きた待ちの支払点を残枚数で加重平均した打点、`weighted total` は割り算する前の残枚数加重合計です。確定できない場合はどちらも `unknown` になります。`strong tenpai requirement` は押すために要求する条件で、打点を確定できた非フリテンでは `weighted total >= 15600` (他家リーチ者に親が含まれる場合は `23400`)、確定できない場合と恒常フリテンでは `live wait >= 6` / `live wait >= 8` になります。打牌後がテンパイでなければどちらも評価しません。意味は [攻撃継続時の確定打点](ai/push-pull.md#攻撃継続時の確定打点) を参照してください。

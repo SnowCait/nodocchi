@@ -32,7 +32,6 @@ use crate::tenpai_continuation::{
     diagnose_tenpai_continuation, tenpai_candidate_self_tsumo_comparison,
 };
 use crate::tenpai_scoring::{NamedYakumanTsumo, evaluate_tenpai_tsumo, tenpai_tsumo_named_yakuman};
-#[cfg(test)]
 use bot_logic::best_discard_selection_index;
 use bot_logic::tile::TileTypeSet;
 use bot_logic::{
@@ -2815,7 +2814,6 @@ fn evaluation_for_legal_dahai(
 // 前方集計値を渡さないため、1向聴限定の weighted tenpai wait は適用しない。通常打牌選択が使う
 // 比較は selection_from_legal_evaluations() /
 // select_best_normal_discard_evaluation() 側にあり、こちらは意図的に1手比較だけを行う。
-#[cfg(test)]
 pub(crate) fn select_best_one_step_evaluation(
     evaluations: &[DiscardEvaluation],
 ) -> Option<&DiscardEvaluation> {

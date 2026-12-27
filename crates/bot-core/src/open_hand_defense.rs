@@ -14,7 +14,10 @@
 //! 局面全体を戻す。action 選択は [`select_open_hand_defense_fallback_action_with_kind`] が source of
 //! truth で、[`OpenHandDefenseDiagnostic`] はその結果を写すだけにする。
 
-use crate::action::{DahaiCandidateOrdering, LegalAction, prefer_black_five_for_action};
+use crate::action::{
+    DahaiCandidateOrdering, LegalAction, prefer_black_five_for_action,
+    preferred_dahai_action_for_type,
+};
 use crate::context::GameContext;
 use crate::defense::{
     DahaiRonRiskVector, HonorSafetyRank, OpponentHonorValue, PlayerRonRiskEvidence,
@@ -26,9 +29,11 @@ use crate::defense::{
     suited_dahai_actions_by_safety_with, suited_safety_evidence_for_players, suji_safety_rank_for,
     suji_safety_rank_for_players,
 };
+use crate::discard_selection::{legal_discard_evaluations, select_best_one_step_evaluation};
 use crate::open_hand_threat::{OpenHandThreatAssessment, classify_open_hand_threats};
 use crate::threat::{PlayerThreatFacts, player_threat_facts_from_context};
 use bot_logic::TileType;
+use bot_logic::tile::TileTypeSet;
 
 /// [`OpenHandThreatAssessment::is_actionable`] な席 (`Caution` / `Danger`) を防御の target として
 /// 集める pure helper。
@@ -367,6 +372,17 @@ pub(crate) fn evaluate_open_hand_defense_fallback_action_with_kind<'a>(
     legal_actions: &'a [LegalAction],
     targets: &[usize],
 ) -> OpenHandDefenseEvaluation<'a> {
+    evaluate_open_hand_defense_with_risk(context, legal_actions, targets, || {
+        open_hand_targets_dahai_actions_by_ron_risk(context, legal_actions, targets)
+    })
+}
+
+fn evaluate_open_hand_defense_with_risk<'a>(
+    context: &GameContext,
+    legal_actions: &'a [LegalAction],
+    targets: &[usize],
+    exact_risk: impl FnOnce() -> Option<Vec<DahaiRonRiskVector<'a>>>,
+) -> OpenHandDefenseEvaluation<'a> {
     if targets.is_empty() {
         return OpenHandDefenseEvaluation {
             selected: None,
@@ -396,8 +412,7 @@ pub(crate) fn evaluate_open_hand_defense_fallback_action_with_kind<'a>(
         };
     }
 
-    let ron_risk_vectors =
-        open_hand_targets_dahai_actions_by_ron_risk(context, legal_actions, targets);
+    let ron_risk_vectors = exact_risk();
     if let Some(vectors) = ron_risk_vectors.as_ref() {
         match select_lexicographic_minimax_action(vectors) {
             Ok(Some(chosen)) => {
@@ -428,6 +443,104 @@ pub(crate) fn evaluate_open_hand_defense_fallback_action_with_kind<'a>(
             targets,
         ),
         ron_risk_vectors,
+    }
+}
+
+/// 副露脅威単独で通常打牌の1向聴 Push/Fold が Fold になった場合だけ収集する。
+/// 通常打牌の R/T=0 例外と、安全な代替打牌の選択、従来の防御 fallback で同じ exact model を使う。
+pub(crate) struct OpenHandIishantenSafety<'a> {
+    targets: Vec<usize>,
+    ron_risk_vectors: Option<Vec<DahaiRonRiskVector<'a>>>,
+}
+
+impl<'a> OpenHandIishantenSafety<'a> {
+    pub(crate) fn new(
+        context: &GameContext,
+        legal_actions: &'a [LegalAction],
+        assessments: &[OpenHandThreatAssessment; 4],
+    ) -> Self {
+        let targets = actionable_open_hand_threat_players(assessments);
+        let ron_risk_vectors =
+            open_hand_targets_dahai_actions_by_ron_risk(context, legal_actions, &targets);
+        Self {
+            targets,
+            ron_risk_vectors,
+        }
+    }
+
+    /// 全 target について有効な整数比 R=0, T>0 を要求する。表示値の丸めや unavailable は使わない。
+    pub(crate) fn exact_zero_risk(&self, action: &LegalAction) -> Option<bool> {
+        let evidence =
+            player_ron_risk_evidence_for_action(self.ron_risk_vectors.as_deref(), action)?;
+        Some(
+            !self.targets.is_empty()
+                && self.targets.len() == evidence.len()
+                && self.targets.iter().all(|target| {
+                    evidence.iter().any(|entry| {
+                        entry.player == *target
+                            && entry.evidence.ron_capable_weight == 0
+                            && entry.evidence.tenpai_weight > 0
+                    })
+                }),
+        )
+    }
+
+    /// 通常打牌を押せない場合も、全対象 hard-safe な1向聴候補を優先する。
+    /// なければ全対象 exact R/T=0 の1向聴候補を使う。各 cohort 内は既存の1手比較で決める。
+    /// どちらもなければ従来の Fold fallback を同じ risk vectors で評価する。
+    pub(crate) fn evaluate_defense(
+        self,
+        context: &GameContext,
+        legal_actions: &'a [LegalAction],
+        iishanten_discards: TileTypeSet,
+    ) -> OpenHandDefenseEvaluation<'a> {
+        let select = |category| {
+            let legal: Vec<_> = legal_actions
+                .iter()
+                .filter(|action| {
+                    let LegalAction::Dahai { tile } = action else {
+                        return false;
+                    };
+                    iishanten_discards.contains(tile.tile_type())
+                        && match category {
+                            OpenHandDefenseCategory::SafeAgainstAllTargets => {
+                                is_ron_safe_for_all_open_hand_targets(
+                                    tile.tile_type(),
+                                    &self.targets,
+                                    context,
+                                )
+                            }
+                            OpenHandDefenseCategory::ExactRonRisk => {
+                                self.exact_zero_risk(action) == Some(true)
+                            }
+                            _ => false,
+                        }
+                })
+                .cloned()
+                .collect();
+            if legal.is_empty() {
+                return None;
+            }
+            let evaluated = legal_discard_evaluations(context, &legal);
+            let best = select_best_one_step_evaluation(&evaluated.evaluations)?;
+            if best.min_shanten_after_discard() != 1 {
+                return None;
+            }
+            preferred_dahai_action_for_type(legal_actions, best.discard)
+                .map(|action| (action, category))
+        };
+
+        if let Some(selected) = select(OpenHandDefenseCategory::SafeAgainstAllTargets)
+            .or_else(|| select(OpenHandDefenseCategory::ExactRonRisk))
+        {
+            return OpenHandDefenseEvaluation {
+                selected: Some(selected),
+                ron_risk_vectors: self.ron_risk_vectors,
+            };
+        }
+        evaluate_open_hand_defense_with_risk(context, legal_actions, &self.targets, || {
+            self.ron_risk_vectors
+        })
     }
 }
 
@@ -938,6 +1051,50 @@ mod tests {
 
     fn tiles(mjai: &str) -> Vec<TileId> {
         mjai.split_whitespace().map(tile).collect()
+    }
+
+    #[test]
+    fn exact_zero_iishanten_requires_every_targets_nonzero_denominator_and_zero_numerator() {
+        let action = LegalAction::Dahai { tile: tile("1m") };
+        let evidence = |player, r, t| PlayerRonRiskEvidence {
+            player,
+            evidence: RonRiskEvidence {
+                ron_capable_weight: r,
+                tenpai_weight: t,
+            },
+        };
+        let check = |targets, player_evidence| {
+            OpenHandIishantenSafety {
+                targets,
+                ron_risk_vectors: Some(vec![DahaiRonRiskVector {
+                    action: &action,
+                    player_evidence,
+                }]),
+            }
+            .exact_zero_risk(&action)
+        };
+        assert_eq!(
+            check(vec![1, 2], vec![evidence(1, 0, 100), evidence(2, 0, 1)]),
+            Some(true)
+        );
+        assert_eq!(check(vec![1, 2], vec![evidence(1, 0, 100)]), Some(false));
+        assert_eq!(
+            check(
+                vec![1, 2],
+                vec![evidence(1, 0, 100), evidence(2, 1, 1_000_000_000)]
+            ),
+            Some(false)
+        );
+        assert_eq!(check(vec![1], vec![evidence(1, 0, 0)]), Some(false));
+        assert_eq!(check(vec![], vec![]), Some(false));
+        assert_eq!(
+            OpenHandIishantenSafety {
+                targets: vec![1],
+                ron_risk_vectors: None
+            }
+            .exact_zero_risk(&action),
+            None
+        );
     }
 
     // 牌種のみを指定した Chi。ドラも役牌も含まない。

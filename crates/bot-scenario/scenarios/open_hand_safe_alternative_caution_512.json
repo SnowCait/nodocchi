@@ -1,0 +1,60 @@
+{
+  "hand": "1m 2m 3m 4m 4m 5p 6p 7p 8p 8p 9p 6s 7s",
+  "draw": "9s",
+  "dora_indicators": "4m",
+  "round_wind": "S",
+  "player_id": 2,
+  "oya": 2,
+  "kyoku": 3,
+  "honba": 0,
+  "kyotaku_points": 0,
+  "scores": [
+    20100,
+    35600,
+    26700,
+    17600
+  ],
+  "remaining_tiles": 37,
+  "reached": [
+    false,
+    false,
+    false,
+    false
+  ],
+  "discards": [
+    "S E C 1m 2p S E 7p 6s",
+    "E 2p 5s 5p 7p 3m 4p 7m 1s",
+    "S F C P N 9m F 2p",
+    "W P N 1m 9s 8s 1s 7s"
+  ],
+  "melds": [
+    [
+      {
+        "kind": "pon",
+        "tiles": "4p 4p 4p",
+        "called_tile": "4p"
+      },
+      {
+        "kind": "pon",
+        "tiles": "7s 7s 7s",
+        "called_tile": "7s"
+      }
+    ],
+    [],
+    [],
+    []
+  ],
+  "legal_dahai": "1m 2m 3m 4m 5p 6p 7p 8p 9p 6s 7s 9s",
+  "temporary_passed": [
+    "1s",
+    "",
+    "",
+    "6s 1s"
+  ],
+  "same_hand_passed": [
+    "1s",
+    "",
+    "7s 6s 1s",
+    "E 4p 7p 7m 2p 6s 1s"
+  ]
+}
