@@ -18,7 +18,7 @@ cargo run --release -p riichilab-client --bin local-play -- --seed 42 --agents n
 - `--agents`: 開始時の東・南・西・北（seat 0〜3）の順に4つの Agent 名を指定します。省略時はすべて `nodocchi`。利用可能な Agent は [RiichiLab client](riichilab.md#agent-の指定) と同じです。
 - `--log-dir`: 省略可能。指定時は座席別 capture を保存します。
 
-使用する seed は対局開始時に stderr に表示し、ログにも記録します。対局終了時に stdout に seed、Agent 構成、最終点棒、順位、Git revision の JSON を1行出力します。点棒・順位は開始時の座席順で、同点は座席番号が小さい方を上位とします。
+使用する seed は対局開始時に stderr に表示し、ログにも記録します。`--log-dir` の有無にかかわらず、各局の開始・終了時に場風・局番号・本場・現在の点棒を stderr に表示します。対局終了時に stdout に seed、Agent 構成、最終点棒、順位、Git revision の JSON を1行出力します。点棒・順位は開始時の座席順で、同点は座席番号が小さい方を上位とします。
 
 対局は riichienv-core の4人半荘・既定の Tenhou ルールで実行します。ローカル対局は RiichiLab の時間制限やマッチメイキング、レーティングを再現するものではありません。
 

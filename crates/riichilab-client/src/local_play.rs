@@ -188,19 +188,70 @@ fn apply_events(
     Ok(())
 }
 
+struct RoundProgress {
+    round_wind: u8,
+    kyoku: u8,
+    honba: u8,
+    start_event_count: usize,
+}
+
+impl RoundProgress {
+    fn from_game(game: &GameState) -> Self {
+        Self {
+            round_wind: game.round_wind,
+            kyoku: game.kyoku_idx + 1,
+            honba: game.honba,
+            start_event_count: game.kyoku_start_event_counts[0],
+        }
+    }
+
+    fn write(&self, output: &mut impl Write, event: &str, game: &GameState) -> std::io::Result<()> {
+        let bakaze = ["E", "S", "W", "N"][usize::from(self.round_wind % 4)];
+        let scores = game.players.each_ref().map(|player| player.score);
+        writeln!(
+            output,
+            "{event} bakaze={bakaze} kyoku={} honba={} scores={scores:?}",
+            self.kyoku, self.honba
+        )
+    }
+}
+
+fn step_with_progress(
+    game: &mut GameState,
+    actions: &HashMap<u8, Action>,
+    progress: &mut impl Write,
+) -> std::io::Result<()> {
+    let previous = RoundProgress::from_game(game);
+    game.step(actions);
+    let current = RoundProgress::from_game(game);
+
+    // RiichiEnv settles the hand and may immediately initialize the next
+    // round in the same step. The start event offset changes for every new
+    // round, including a dealer repeat, without consuming any observations.
+    if game.is_done || current.start_event_count != previous.start_event_count {
+        previous.write(progress, "end_kyoku", game)?;
+        if !game.is_done {
+            current.write(progress, "start_kyoku", game)?;
+        }
+    }
+    Ok(())
+}
+
 fn play_match(
     seed: u64,
     agents: [AgentKind; PLAYER_COUNT],
     mut outputs: Option<&mut [impl Write; PLAYER_COUNT]>,
+    progress: &mut impl Write,
 ) -> Result<MatchResult, Box<dyn Error>> {
     let mut game = GameState::new(2, false, Some(seed), 0, GameRule::default_tenhou());
     let mut states = std::array::from_fn::<_, PLAYER_COUNT, _>(|_| ValidationState::new());
     let mut request_id = 0;
     let mut fallback_agent = NormalAgent;
+    RoundProgress::from_game(&game).write(progress, "start_kyoku", &game)?;
 
     while !game.is_done {
         if game.needs_initialize_next_round {
-            game.step(&HashMap::new());
+            step_with_progress(&mut game, &HashMap::new(), progress)?;
             continue;
         }
 
@@ -272,7 +323,7 @@ fn play_match(
         if actions.is_empty() {
             return Err("game is not finished but no player can act".into());
         }
-        game.step(&actions);
+        step_with_progress(&mut game, &actions, progress)?;
         if let Some(error) = &game.last_error {
             return Err(error.clone().into());
         }
@@ -330,7 +381,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     };
 
     tracing::info!(seed, "starting local match");
-    let result = play_match(seed, options.agents, outputs.as_mut())?;
+    let result = play_match(
+        seed,
+        options.agents,
+        outputs.as_mut(),
+        &mut std::io::stderr(),
+    )?;
     if let Some(outputs) = &mut outputs {
         for output in outputs {
             output.flush()?;
@@ -448,12 +504,19 @@ mod tests {
     }
 
     #[test]
-    fn seeded_match_is_reproducible_and_captures_are_seat_scoped() {
+    fn seeded_match_is_reproducible_with_seat_captures_and_round_progress() {
         let agents = [AgentKind::Tsumogiri; PLAYER_COUNT];
         let mut outputs = std::array::from_fn::<_, PLAYER_COUNT, _>(|_| Vec::new());
-        let result = play_match(42, agents, Some(&mut outputs)).unwrap();
+        let mut progress = Vec::new();
+        let result = play_match(42, agents, Some(&mut outputs), &mut progress).unwrap();
         let mut repeated_outputs = std::array::from_fn::<_, PLAYER_COUNT, _>(|_| Vec::new());
-        let repeated_result = play_match(42, agents, Some(&mut repeated_outputs)).unwrap();
+        let repeated_result = play_match(
+            42,
+            agents,
+            Some(&mut repeated_outputs),
+            &mut std::io::sink(),
+        )
+        .unwrap();
         assert_eq!(result, repeated_result);
         assert_eq!(outputs, repeated_outputs);
         assert_eq!(result.scores.iter().sum::<i32>(), 100000);
@@ -482,6 +545,49 @@ mod tests {
                 }
             }
             assert!(decisions > 0);
+        }
+
+        // Compare console progress with the engine events recorded from one
+        // seat: every actual round must have one start and one end, using
+        // the settled scores carried into the next round (or final result).
+        let events: Vec<_> = std::str::from_utf8(&outputs[0])
+            .unwrap()
+            .lines()
+            .map(|line| CaptureRecord::from_json_line(line).unwrap())
+            .filter(|record| {
+                matches!(
+                    record.event_type(),
+                    Some("start_kyoku" | "end_kyoku" | "end_game")
+                )
+            })
+            .collect();
+        let progress: Vec<_> = std::str::from_utf8(&progress).unwrap().lines().collect();
+        assert_eq!(progress.len() + 1, events.len());
+        assert!(progress.len() > 2);
+        for (round, window) in events.windows(3).step_by(2).enumerate() {
+            let start = window[0].event();
+            let end = window[1].event();
+            let next = window[2].event();
+            assert_eq!(start["type"], "start_kyoku");
+            assert_eq!(end["type"], "end_kyoku");
+            let label = format!(
+                "bakaze={} kyoku={} honba={}",
+                start["bakaze"].as_str().unwrap(),
+                start["kyoku"],
+                start["honba"]
+            );
+            let start_scores: [i32; PLAYER_COUNT] =
+                serde_json::from_value(start["scores"].clone()).unwrap();
+            let end_scores: [i32; PLAYER_COUNT] =
+                serde_json::from_value(next["scores"].clone()).unwrap();
+            assert_eq!(
+                progress[round * 2],
+                format!("start_kyoku {label} scores={start_scores:?}")
+            );
+            assert_eq!(
+                progress[round * 2 + 1],
+                format!("end_kyoku {label} scores={end_scores:?}")
+            );
         }
     }
 }
