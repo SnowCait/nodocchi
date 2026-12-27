@@ -95,6 +95,12 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install --no-self-update
 
+      - name: Set up cargo-nextest
+        if: matrix.name == 'clients'
+        uses: taiki-e/install-action@76c2e6406e52637deed7160d77bded76bd83e06e # v2.87.14
+        with:
+          tool: cargo-nextest@0.9.143
+
       - name: Compute Rust cache key
         id: rust-key
         run: |
@@ -113,7 +119,17 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ matrix.cache }}-${{ steps.rust-key.outputs.rustc }}-
 
       - name: Test
+        if: matrix.name != 'clients'
         run: cargo test --locked ${{ matrix.args }}
+
+      # Isolate tracing subscribers/callsite interest caches between client tests.
+      - name: Test clients
+        if: matrix.name == 'clients'
+        run: cargo nextest run --locked --no-fail-fast ${{ matrix.args }}
+
+      - name: Doctest
+        if: matrix.name == 'clients'
+        run: cargo test --locked ${{ matrix.args }} --doc
 
       - name: Save Cargo cache
         if: >-
