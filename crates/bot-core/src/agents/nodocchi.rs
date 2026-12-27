@@ -346,7 +346,7 @@ impl NodocchiAgent {
                 ctx,
                 &inputs,
                 discard_selection.action.as_ref(),
-                discard_selection.iishanten_discards,
+                discard_selection.iishanten_discards(),
                 legal_actions,
             )
         });
@@ -665,7 +665,7 @@ impl NodocchiAgent {
                     Some(safety) => FoldDefenseEvaluation::OpenHand(safety.evaluate_defense(
                         ctx,
                         legal_actions,
-                        discard_selection.iishanten_discards,
+                        &discard_selection.iishanten_evaluations,
                     )),
                     None => {
                         evaluate_fold_defense(ctx, legal_actions, inputs, diagnostics.is_enabled())

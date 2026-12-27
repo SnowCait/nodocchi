@@ -233,7 +233,7 @@ ExpectedSelfTsumoValue の条件を先に評価するので、両方を満たす
 通常打牌後がちょうど一向聴で、他家リーチがなく actionable OpenHandThreat のみが存在し、既存条件では Fold になるときだけ、既存 OpenHand 防御の conditional-tenpai exact model を評価します。
 
 - 通常打牌について全 actionable target の整数 evidence が `R == 0 && T > 0` なら `Push` / `ZeroRonRiskIishantenAgainstHighOpenHand` とします。百分率表示の丸め、model unavailable、正の R は0扱いしません。既存の攻撃価値・hard-safe の Push reason は優先します。
-- それでも Fold の場合、合法な一向聴維持打牌から全対象 hard-safe の候補を優先し、なければ全対象 exact R/T=0 の候補を優先します。同じ群では既存の1手打牌比較を使います。通常打牌と押し引き reason は元の判断を保持し、実際の打牌は OpenHand 防御 fallback として選びます。
+- それでも Fold の場合、合法な一向聴維持打牌から全対象 hard-safe の候補を優先し、なければ全対象 exact R/T=0 の候補を優先します。同じ群では通常打牌選択が既に求めた合法候補の1手評価を元の候補順で再利用し、打牌評価は再計算しません。通常打牌と押し引き reason は元の判断を保持し、実際の打牌は OpenHand 防御 fallback として選びます。
 - どちらもない場合は従来の防御 fallback です。exact model の unavailable 時は exact 例外を使わず、hard-safe な代替候補だけを選べます。同じ局面の exact vectors は再利用します。
 
 これは今の巡に切る牌の条件付きモデル上のロン危険度であり、実放銃率や他の非 actionable 相手の安全性を保証しません。リーチ・Combined、テンパイ、二向聴以上、鳴き後の押し引き、暗槓 gate、攻撃価値 threshold は変更しません。

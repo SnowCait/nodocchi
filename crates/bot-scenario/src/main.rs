@@ -782,6 +782,10 @@ mod tests {
                 diagnostic.selected_action
             );
         }
+        // 1向聴維持例外はベタ降り順位とは独立。Dangerの実戦局面では通常6p、ベタ降り9m。
+        let scenario = open_hand_regression("open_hand_safe_alternative_danger");
+        let forced = evaluate_forced_fold(&scenario.context, &scenario.legal_actions).unwrap();
+        assert_eq!(format::action_label(&forced.selected_action), "9m");
     }
 
     #[test]

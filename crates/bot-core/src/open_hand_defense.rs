@@ -29,11 +29,10 @@ use crate::defense::{
     suited_dahai_actions_by_safety_with, suited_safety_evidence_for_players, suji_safety_rank_for,
     suji_safety_rank_for_players,
 };
-use crate::discard_selection::{legal_discard_evaluations, select_best_one_step_evaluation};
+use crate::discard_selection::select_best_one_step_evaluation;
 use crate::open_hand_threat::{OpenHandThreatAssessment, classify_open_hand_threats};
 use crate::threat::{PlayerThreatFacts, player_threat_facts_from_context};
-use bot_logic::TileType;
-use bot_logic::tile::TileTypeSet;
+use bot_logic::{DiscardEvaluation, TileType};
 
 /// [`OpenHandThreatAssessment::is_actionable`] な席 (`Caution` / `Danger`) を防御の target として
 /// 集める pure helper。
@@ -486,46 +485,33 @@ impl<'a> OpenHandIishantenSafety<'a> {
     }
 
     /// 通常打牌を押せない場合も、全対象 hard-safe な1向聴候補を優先する。
-    /// なければ全対象 exact R/T=0 の1向聴候補を使う。各 cohort 内は既存の1手比較で決める。
+    /// なければ全対象 exact R/T=0 の1向聴候補を使う。各 cohort 内は通常打牌選択が
+    /// 構築済みの1手評価を使い、元の順序を保った既存の1手比較で選ぶ。
     /// どちらもなければ従来の Fold fallback を同じ risk vectors で評価する。
     pub(crate) fn evaluate_defense(
         self,
         context: &GameContext,
         legal_actions: &'a [LegalAction],
-        iishanten_discards: TileTypeSet,
+        iishanten_evaluations: &[DiscardEvaluation],
     ) -> OpenHandDefenseEvaluation<'a> {
         let select = |category| {
-            let legal: Vec<_> = legal_actions
-                .iter()
-                .filter(|action| {
-                    let LegalAction::Dahai { tile } = action else {
+            let best = select_best_one_step_evaluation(iishanten_evaluations.iter().filter(
+                |evaluation| {
+                    let tile = evaluation.discard;
+                    let Some(action) = preferred_dahai_action_for_type(legal_actions, tile) else {
                         return false;
                     };
-                    iishanten_discards.contains(tile.tile_type())
-                        && match category {
-                            OpenHandDefenseCategory::SafeAgainstAllTargets => {
-                                is_ron_safe_for_all_open_hand_targets(
-                                    tile.tile_type(),
-                                    &self.targets,
-                                    context,
-                                )
-                            }
-                            OpenHandDefenseCategory::ExactRonRisk => {
-                                self.exact_zero_risk(action) == Some(true)
-                            }
-                            _ => false,
+                    match category {
+                        OpenHandDefenseCategory::SafeAgainstAllTargets => {
+                            is_ron_safe_for_all_open_hand_targets(tile, &self.targets, context)
                         }
-                })
-                .cloned()
-                .collect();
-            if legal.is_empty() {
-                return None;
-            }
-            let evaluated = legal_discard_evaluations(context, &legal);
-            let best = select_best_one_step_evaluation(&evaluated.evaluations)?;
-            if best.min_shanten_after_discard() != 1 {
-                return None;
-            }
+                        OpenHandDefenseCategory::ExactRonRisk => {
+                            self.exact_zero_risk(action) == Some(true)
+                        }
+                        _ => false,
+                    }
+                },
+            ))?;
             preferred_dahai_action_for_type(legal_actions, best.discard)
                 .map(|action| (action, category))
         };
@@ -629,7 +615,10 @@ fn settled_before_the_exact_comparison(
     )
 }
 
-/// OpenHand 防御候補を production の優先順位どおりに並べる。
+/// OpenHand の通常防御 fallback の優先順位で候補を並べる。
+///
+/// ベタ降りを仮定する ordering なので、通常打牌選択後の安全な1向聴維持例外
+/// ([`OpenHandIishantenSafety::evaluate_defense`]) は含めない。
 ///
 /// 段の順序と各段の並べ方は [`evaluate_open_hand_defense_fallback_action_with_kind`] と同じ既存
 /// helper を使い、forced fold 用の comparator を持たない。`ron_risk_vectors` には production

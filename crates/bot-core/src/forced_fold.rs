@@ -7,7 +7,8 @@
 //! 有無も既存 [`has_clear_threat`] と同じ classification を使う。forced fold のために防御ロジックも
 //! Caution / Danger 条件も書き直さない。
 //!
-//! 候補 ranking の基礎も既存 production defense policy の ordering をそのまま使い、選択・
+//! 候補 ranking の基礎も通常の defense fallback の ordering をそのまま使う。通常打牌選択後の
+//! 安全な一向聴維持例外は含めない。選択・
 //! ranking・詳細診断は1回の evaluation から得た同じ candidate evidence を共有する。そのうえで
 //! forced fold だけは、手牌内の同一牌枚数を織り込んだ [`effective_fold_risk`] で exact 段を
 //! 並べ替える。1枚目が通った後の同一牌の継続価値を近似する ranking 用 heuristic で、Reach /
