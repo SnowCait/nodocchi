@@ -9,14 +9,16 @@ use crate::discard_selection::{
     DiscardActionSelection, legal_discard_evaluations, select_discard_action_with_diagnostic,
     select_discard_action_with_evaluation_instrumented,
 };
-use crate::fold_defense::{FoldDefenseKind, evaluate_fold_defense, evaluate_reach_defense};
+use crate::fold_defense::{
+    FoldDefenseEvaluation, FoldDefenseKind, evaluate_fold_defense, evaluate_reach_defense,
+};
 use crate::iishanten_reach_ron_risk::iishanten_reach_ron_risk;
 use crate::kan_decision::{KanDecisionDiagnostic, evaluate_kan_decision};
 use crate::nodocchi_diagnostic::{
     DecisionDiagnostics, DiagnosticOptions, NodocchiDecisionDiagnostic, diagnose_nodocchi_decision,
     diagnose_nodocchi_decision_with_options,
 };
-use crate::open_hand_defense::OpenHandDefenseCategory;
+use crate::open_hand_defense::{OpenHandDefenseCategory, OpenHandIishantenSafety};
 use crate::push_pull::{
     PushPullDecision, PushPullInputs, PushPullMode, decide_push_pull, has_clear_threat,
     log_push_pull_decision, push_pull_inputs_from_threat_facts, two_or_more_shanten_fold,
@@ -344,11 +346,26 @@ impl NodocchiAgent {
                 ctx,
                 &inputs,
                 discard_selection.action.as_ref(),
-                discard_selection.iishanten_discards,
+                discard_selection.iishanten_discards(),
                 legal_actions,
             )
         });
-        let push_pull = decide_push_pull(&inputs);
+        let mut push_pull = decide_push_pull(&inputs);
+        // 通常の Push と他の threat/向聴/Call policy は変えない。従来 Fold の副露脅威単独1向聴だけ。
+        let open_hand_iishanten_safety = (push_pull.mode == PushPullMode::Fold
+            && inputs.opponent_reach_count == 0
+            && inputs.has_actionable_open_hand_threat()
+            && inputs
+                .offense
+                .is_some_and(|offense| offense.min_shanten_after_discard == 1))
+        .then(|| OpenHandIishantenSafety::new(ctx, legal_actions, &inputs.open_hand_threats));
+        if let Some(safety) = &open_hand_iishanten_safety {
+            inputs.selected_normal_discard_open_hand_exact_zero_risk = discard_selection
+                .action
+                .as_ref()
+                .and_then(|action| safety.exact_zero_risk(action));
+            push_pull = decide_push_pull(&inputs);
+        }
         log_push_pull_decision(
             &push_pull,
             &inputs,
@@ -367,6 +384,7 @@ impl NodocchiAgent {
             legal_actions,
             &inputs,
             &discard_selection,
+            open_hand_iishanten_safety,
             &mut reach,
             &mut kan,
             diagnostics,
@@ -487,6 +505,7 @@ impl NodocchiAgent {
             legal_actions,
             &inputs,
             &DiscardActionSelection::not_selected(),
+            None,
             &mut reach,
             &mut kan,
             diagnostics,
@@ -575,6 +594,7 @@ impl NodocchiAgent {
         legal_actions: &[LegalAction],
         inputs: &PushPullInputs,
         discard_selection: &DiscardActionSelection,
+        open_hand_iishanten_safety: Option<OpenHandIishantenSafety<'_>>,
         reach: &mut Option<ReachDecisionDiagnostic>,
         kan: &mut Option<KanDecisionDiagnostic>,
         diagnostics: &mut DecisionDiagnostics,
@@ -604,8 +624,15 @@ impl NodocchiAgent {
                     return Some((action, AgentActionSource::Reach));
                 }
 
+                // exact R/T=0 は選択打牌だけの安全根拠で、暗槓 gate の緩和には使わない。
+                let kan_mode =
+                    if inputs.selected_normal_discard_open_hand_exact_zero_risk == Some(true) {
+                        PushPullMode::Fold
+                    } else {
+                        mode
+                    };
                 if let Some(selected) =
-                    self.select_kan(ctx, legal_actions, mode, discard_selection, kan)
+                    self.select_kan(ctx, legal_actions, kan_mode, discard_selection, kan)
                 {
                     return Some(selected);
                 }
@@ -634,8 +661,16 @@ impl NodocchiAgent {
                     return Some(selected);
                 }
 
-                let evaluation =
-                    evaluate_fold_defense(ctx, legal_actions, inputs, diagnostics.is_enabled());
+                let evaluation = match open_hand_iishanten_safety {
+                    Some(safety) => FoldDefenseEvaluation::OpenHand(safety.evaluate_defense(
+                        ctx,
+                        legal_actions,
+                        &discard_selection.iishanten_evaluations,
+                    )),
+                    None => {
+                        evaluate_fold_defense(ctx, legal_actions, inputs, diagnostics.is_enabled())
+                    }
+                };
                 diagnostics.collect_fold_defense(ctx, legal_actions, inputs, &evaluation);
                 if let Some(selection) = evaluation.selected() {
                     let source = match selection.kind {
@@ -2430,6 +2465,7 @@ mod tests {
                 &actions,
                 &inputs,
                 &selection,
+                None,
                 &mut reach,
                 &mut kan,
                 &mut diagnostics,
@@ -5804,6 +5840,7 @@ mod tests {
                         &actions,
                         &without,
                         &selection,
+                        None,
                         &mut None,
                         &mut None,
                         &mut DecisionDiagnostics::disabled(),

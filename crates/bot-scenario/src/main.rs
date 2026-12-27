@@ -669,6 +669,125 @@ mod tests {
         }
     }
 
+    fn open_hand_regression(name: &str) -> Scenario {
+        Scenario::resolve(&read_spec(&scenario_path(name)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn zero_ron_risk_iishanten_pushes_against_an_open_hand_threat() {
+        use bot_core::{Agent, AgentActionSource, PushPullMode, PushPullReason};
+
+        for (name, discard) in [
+            ("open_hand_exact_zero_iishanten", "E"),
+            ("open_hand_exact_zero_caution", "C"),
+        ] {
+            let scenario = open_hand_regression(name);
+            let diagnostic = NodocchiAgent::diagnose(&scenario.context, &scenario.legal_actions);
+            assert_eq!(format::action_label(&diagnostic.selected_action), discard);
+            assert_eq!(diagnostic.selected_source, AgentActionSource::NormalDiscard);
+            let inputs = diagnostic.push_pull_inputs.unwrap();
+            assert_eq!(inputs.offense.unwrap().min_shanten_after_discard, 1);
+            assert!(!inputs.selected_normal_discard_hard_safe_for_all_threat_targets);
+            assert_eq!(
+                inputs.selected_normal_discard_open_hand_exact_zero_risk,
+                Some(true)
+            );
+            let decision = diagnostic.push_pull_decision.unwrap();
+            assert_eq!(decision.mode, PushPullMode::Push);
+            assert_eq!(
+                decision.reason,
+                PushPullReason::ZeroRonRiskIishantenAgainstHighOpenHand
+            );
+            assert_eq!(
+                NodocchiAgent.act(&scenario.context, &scenario.legal_actions),
+                diagnostic.selected_action
+            );
+        }
+        let scenario = open_hand_regression("open_hand_exact_zero_iishanten");
+        let forced = evaluate_forced_fold(&scenario.context, &scenario.legal_actions).unwrap();
+        assert_eq!(format::action_label(&forced.selected_action), "1p");
+    }
+
+    #[test]
+    fn unknown_open_hand_risk_does_not_turn_a_fold_into_a_push() {
+        use bot_core::{Agent, PushPullMode, PushPullReason};
+
+        let mut spec = read_spec(&scenario_path("open_hand_exact_zero_iishanten")).unwrap();
+        spec.temporary_passed = None;
+        let scenario = Scenario::resolve(&spec).unwrap();
+        let diagnostic = NodocchiAgent::diagnose(&scenario.context, &scenario.legal_actions);
+        assert_eq!(format::action_label(&diagnostic.selected_action), "1p");
+        assert_eq!(
+            diagnostic
+                .push_pull_inputs
+                .unwrap()
+                .selected_normal_discard_open_hand_exact_zero_risk,
+            None
+        );
+        let decision = diagnostic.push_pull_decision.unwrap();
+        assert_eq!(decision.mode, PushPullMode::Fold);
+        assert_eq!(
+            decision.reason,
+            PushPullReason::IishantenAgainstHighOpenHand
+        );
+        assert_eq!(
+            NodocchiAgent.act(&scenario.context, &scenario.legal_actions),
+            diagnostic.selected_action
+        );
+    }
+
+    #[test]
+    fn open_hand_fold_prefers_safe_iishanten_over_shanten_regression() {
+        use bot_core::{Agent, OpenHandDefenseCategory, PushPullMode};
+
+        for (name, discard) in [
+            ("open_hand_safe_alternative_danger", "6p"),
+            ("open_hand_safe_alternative_caution_512", "6s"),
+            ("open_hand_safe_alternative_caution_698", "7s"),
+            ("open_hand_safe_alternative_caution_253", "8s"),
+        ] {
+            let scenario = open_hand_regression(name);
+            let diagnostic = NodocchiAgent::diagnose(&scenario.context, &scenario.legal_actions);
+            assert_eq!(
+                format::action_label(&diagnostic.selected_action),
+                discard,
+                "{name}"
+            );
+            assert_eq!(
+                diagnostic.open_hand_defense_category(),
+                Some(OpenHandDefenseCategory::SafeAgainstAllTargets)
+            );
+            let chosen = diagnostic
+                .open_hand_defense
+                .candidates
+                .iter()
+                .find(|candidate| candidate.selected)
+                .unwrap();
+            assert_eq!(
+                chosen.category,
+                diagnostic.open_hand_defense.selected_category(),
+                "{name}"
+            );
+            assert!(chosen.player_ron_risk_evidence.is_some(), "{name}");
+            assert_eq!(
+                diagnostic.push_pull_decision.unwrap().mode,
+                PushPullMode::Fold
+            );
+            assert_ne!(
+                diagnostic.normal_discard_action.as_ref(),
+                Some(&diagnostic.selected_action)
+            );
+            assert_eq!(
+                NodocchiAgent.act(&scenario.context, &scenario.legal_actions),
+                diagnostic.selected_action
+            );
+        }
+        // 1向聴維持例外はベタ降り順位とは独立。Dangerの実戦局面では通常6p、ベタ降り9m。
+        let scenario = open_hand_regression("open_hand_safe_alternative_danger");
+        let forced = evaluate_forced_fold(&scenario.context, &scenario.legal_actions).unwrap();
+        assert_eq!(format::action_label(&forced.selected_action), "9m");
+    }
+
     #[test]
     fn a_genbutsu_tenpai_discard_pushes_against_a_reach_in_the_summary() {
         // 実戦ログ相当の regression。通常打牌 selector が選ぶ 9m はテンパイを維持し、

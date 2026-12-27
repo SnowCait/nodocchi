@@ -2000,6 +2000,11 @@ fn format_push_pull(
         ));
         lines.push(format!("  dealer reacher: {}", inputs.dealer_reacher));
         lines.push(format!("  self dealer: {}", inputs.self_dealer));
+        if let Some(zero) = inputs.selected_normal_discard_open_hand_exact_zero_risk {
+            lines.push(format!(
+                "  normal discard open-hand exact zero ron risk: {zero}"
+            ));
+        }
 
         match inputs.offense.as_ref() {
             None => lines.push(format!("  offense: {NONE}")),

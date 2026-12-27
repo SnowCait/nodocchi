@@ -48,8 +48,8 @@ use bot_logic::{
     best_discard_selection_index_with_forward_metrics,
     best_discard_selection_index_with_stable_order_fallback,
     best_discard_selection_index_with_two_shanten_metrics,
-    best_two_shanten_progress_discard_among_observed, current_tenpai_continuation_targets,
-    diagnose_discard_evaluations_with_stable_order_fallback,
+    best_two_shanten_progress_discard_among_observed, compare_discard_evaluations,
+    current_tenpai_continuation_targets, diagnose_discard_evaluations_with_stable_order_fallback,
     diagnose_discard_evaluations_with_three_shanten_metrics, diagnose_discard_furiten,
     diagnose_lookahead, diagnose_two_shanten_progress_self_tsumo_instrumented,
     diagnose_two_shanten_self_tsumo, discard_tenpai_wait_availability,
@@ -105,14 +105,21 @@ pub(crate) struct DiscardActionSelection {
     /// 値は既存 [`decide_permanent_furiten_reach_timing`] の結論そのもので、この field のために
     /// timing policy を複製しない。
     pub tenpai_reach_timing: Option<ReachTimingDiagnostic>,
-    /// 選択に使った合法打牌候補のうち、打牌後がちょうど1向聴になる牌種。
+    /// 通常打牌後が1向聴の場合に、通常打牌選択で既に求めた合法な1向聴維持候補の1手評価。
     ///
-    /// 既存の1手評価の `min_shanten_after_discard` をそのまま使い、選択には影響しない。単独リーチ
-    /// × 1向聴の exact ron-risk 観測が候補集合として使う。
-    pub iishanten_discards: TileTypeSet,
+    /// 元の候補順を保ち、別の安全候補集合に絞って既存の1手比較で選ぶために再利用する。
+    /// 通常打牌の選択そのものには影響しない。
+    pub iishanten_evaluations: Vec<DiscardEvaluation>,
 }
 
 impl DiscardActionSelection {
+    pub(crate) fn iishanten_discards(&self) -> TileTypeSet {
+        self.iishanten_evaluations
+            .iter()
+            .map(|evaluation| evaluation.discard)
+            .collect()
+    }
+
     /// 通常打牌をまだ選んでいない状態。
     ///
     /// 明確な threat に対する確定 Fold を通常打牌選択より前に判定する経路が、既存の Fold
@@ -128,7 +135,7 @@ impl DiscardActionSelection {
             tenpai_offense_value: None,
             damaten_value: None,
             tenpai_reach_timing: None,
-            iishanten_discards: TileTypeSet::new(),
+            iishanten_evaluations: Vec::new(),
         }
     }
 }
@@ -272,6 +279,7 @@ impl LegalDiscardEvaluations {
     }
 
     /// 打牌後の向聴数がちょうど1向聴になる合法打牌候補の牌種。既存の1手評価の値をそのまま使う。
+    #[cfg(test)]
     pub(crate) fn iishanten_discards(&self) -> TileTypeSet {
         self.evaluations
             .iter()
@@ -1057,6 +1065,19 @@ fn selection_from_legal_evaluations(
         )
     });
     let selected_tenpai = selected.and_then(|index| current_tenpai.get(index));
+    let iishanten_evaluations = if evaluation
+        .as_ref()
+        .is_some_and(|evaluation| evaluation.min_shanten_after_discard() == 1)
+    {
+        legal
+            .evaluations
+            .iter()
+            .filter(|evaluation| evaluation.min_shanten_after_discard() == 1)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     DiscardActionSelection {
         evaluation,
@@ -1072,7 +1093,7 @@ fn selection_from_legal_evaluations(
         // 候補比較が使った timing をそのまま転記する。後段のリーチ判断は同じ候補について
         // 継続評価をやり直さない。
         tenpai_reach_timing: selected_tenpai.and_then(|value| value.continuation_timing),
-        iishanten_discards: legal.iishanten_discards(),
+        iishanten_evaluations,
     }
 }
 
@@ -2815,11 +2836,16 @@ fn evaluation_for_legal_dahai(
 // 前方集計値を渡さないため、1向聴限定の weighted tenpai wait は適用しない。通常打牌選択が使う
 // 比較は selection_from_legal_evaluations() /
 // select_best_normal_discard_evaluation() 側にあり、こちらは意図的に1手比較だけを行う。
-#[cfg(test)]
-pub(crate) fn select_best_one_step_evaluation(
-    evaluations: &[DiscardEvaluation],
-) -> Option<&DiscardEvaluation> {
-    best_discard_selection_index(evaluations, &[]).map(|index| &evaluations[index])
+pub(crate) fn select_best_one_step_evaluation<'a>(
+    evaluations: impl IntoIterator<Item = &'a DiscardEvaluation>,
+) -> Option<&'a DiscardEvaluation> {
+    evaluations.into_iter().reduce(|best, candidate| {
+        if compare_discard_evaluations(candidate, best).candidate_is_better {
+            candidate
+        } else {
+            best
+        }
+    })
 }
 
 /// 合法 Dahai を受け取らない経路のための、通常打牌としての best 評価。
@@ -3424,6 +3450,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn selected_iishanten_evaluations_preserve_the_one_step_comparator_for_every_subset() {
+        let context = iishanten_wait_context();
+        let actions = iishanten_wait_actions();
+        let legal = legal_discard_evaluations(&context, &actions);
+        let candidates: Vec<_> = legal
+            .evaluations
+            .iter()
+            .filter(|evaluation| evaluation.min_shanten_after_discard() == 1)
+            .cloned()
+            .collect();
+        assert!(candidates.len() >= 2);
+        let selection = select_discard_action_with_evaluation(&context, &actions);
+        assert_eq!(selection.iishanten_evaluations, candidates);
+        assert_eq!(selection.iishanten_discards(), legal.iishanten_discards());
+
+        // どの安全候補集合に絞っても、前方評価なしの従来 selector と同じ候補を選ぶ。
+        // pairwise comparator の条件付き tie-break を変えず、元の候補順も維持する。
+        for bits in 1..(1usize << candidates.len()) {
+            let subset: Vec<_> = candidates
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| bits & (1 << index) != 0)
+                .map(|(_, candidate)| candidate.clone())
+                .collect();
+            let allowed: TileTypeSet = subset.iter().map(|candidate| candidate.discard).collect();
+            assert_eq!(
+                select_best_one_step_evaluation(
+                    selection
+                        .iishanten_evaluations
+                        .iter()
+                        .filter(|evaluation| allowed.contains(evaluation.discard))
+                ),
+                best_discard_selection_index(&subset, &[]).map(|index| &subset[index]),
+                "subset {bits}"
+            );
+        }
+    }
+
+    #[test]
     fn the_selection_does_not_own_the_completed_hands() {
         // 通常打牌 selection は production の act() でも構築される。完成手 (TenpaiCompletedHands)
         // は待ちごとの解析を丸ごと所有する重い値なので、診断でしか使わない値を持たせない。
@@ -3436,7 +3501,7 @@ pub(crate) mod tests {
             tenpai_offense_value: None,
             damaten_value: None,
             tenpai_reach_timing: None,
-            iishanten_discards: TileTypeSet::new(),
+            iishanten_evaluations: Vec::new(),
         };
 
         assert_eq!(selection.action, None);

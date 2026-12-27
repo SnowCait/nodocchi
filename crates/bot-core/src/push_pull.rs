@@ -457,6 +457,9 @@ pub struct PushPullInputs {
     /// 手牌内の別の safe tile はこの fact に含めない。threat target がいない場合や通常打牌評価が
     /// ない場合は `false`。
     pub selected_normal_discard_hard_safe_for_all_threat_targets: bool,
+    /// 副露脅威単独の1向聴で、通常打牌に対する全 actionable target の exact R/T が0か。
+    /// 未評価・model unavailable は None。hard-safe とは別の根拠。
+    pub selected_normal_discard_open_hand_exact_zero_risk: Option<bool>,
     /// 他家リーチ者がちょうど1人 (Combined threat ではない) で通常打牌後がちょうど1向聴の局面の、
     /// 1向聴候補の exact ron-risk summary。対象外の局面では `None`。
     ///
@@ -535,6 +538,8 @@ pub enum PushPullReason {
     /// ExpectedSelfTsumoValue は threshold 未満だが、通常打牌として選択した一向聴打牌が
     /// 全 actionable OpenHand target に hard-safe なので押す。actionable OpenHandThreat 単独に限る。
     SafeIishantenAgainstHighOpenHand,
+    /// 通常打牌の全 actionable OpenHand target への exact R/T が0なので一向聴から押す。
+    ZeroRonRiskIishantenAgainstHighOpenHand,
     IishantenAgainstHighOpenHand,
     /// 通常打牌として選択した打牌後ちょうど二向聴の打牌が全 actionable OpenHand target に hard-safe
     /// なので押す。actionable OpenHandThreat 単独に限る。
@@ -815,6 +820,7 @@ pub(crate) fn push_pull_inputs_from_threat_facts(
         player_threats,
         open_hand_threats,
         selected_normal_discard_hard_safe_for_all_threat_targets,
+        selected_normal_discard_open_hand_exact_zero_risk: None,
         iishanten_reach_ron_risk: None,
     }
 }
@@ -1149,6 +1155,7 @@ fn is_valuable_iishanten(offense: &PushPullOffenseState, inputs: &PushPullInputs
 /// | 他家リーチ2人以上 (Combined でない) に対する一向聴 | `Fold` (攻撃価値によらない) |
 /// | 他家リーチ1人だけ / actionable OpenHandThreat 単独で ExpectedSelfTsumoValue が threshold 以上の一向聴 | `Push` |
 /// | 単独リーチ / actionable OpenHandThreat 単独で、選択打牌が全 threat target に hard-safe な一向聴 | `Push` |
+/// | actionable OpenHandThreat 単独で、選択打牌の全 target への exact R/T が0の一向聴 | `Push` |
 /// | それ以外の一向聴 | `Fold` |
 /// | actionable OpenHandThreat 単独で、選択打牌が全 actionable target に hard-safe なちょうど二向聴 | `Push` |
 /// | それ以外の二向聴以上 | `Fold` |
@@ -1164,7 +1171,9 @@ fn is_valuable_iishanten(offense: &PushPullOffenseState, inputs: &PushPullInputs
 ///
 /// 一向聴の選択打牌 hard-safe 例外は単独リーチ / actionable OpenHandThreat 単独に適用し、reason は
 /// `SafeIishantenAgainstReach` / `SafeIishantenAgainstHighOpenHand` になる。ExpectedSelfTsumoValue の条件を
-/// 先に評価するので、両方を満たす場合は対応する `ValuableIishantenAgainst*` のまま。Combined threat の一向聴は
+/// 先に評価するので、両方を満たす場合は対応する `ValuableIishantenAgainst*` のまま。
+/// さらに actionable OpenHandThreat 単独の通常打牌経路でのみ、選択打牌が全 target への exact R/T=0
+/// と確認された場合は `ZeroRonRiskIishantenAgainstHighOpenHand` で押す。Combined threat の一向聴は
 /// ExpectedSelfTsumoValue も hard-safe fact も見ず、常に `IishantenAgainstCombinedThreat` で降りる。
 /// 他家リーチ2人以上の一向聴も同様に、常に `IishantenAgainstReach` で降りる。テンパイではリーチ者数で
 /// policy を変えない。
@@ -1260,6 +1269,13 @@ pub fn decide_push_pull(inputs: &PushPullInputs) -> PushPullDecision {
                 .filter(|_| inputs.selected_normal_discard_hard_safe_for_all_threat_targets)
             {
                 (PushPullMode::Push, safe_iishanten)
+            } else if threat == ThreatKind::ActionableOpenHand
+                && inputs.selected_normal_discard_open_hand_exact_zero_risk == Some(true)
+            {
+                (
+                    PushPullMode::Push,
+                    PushPullReason::ZeroRonRiskIishantenAgainstHighOpenHand,
+                )
             } else {
                 (PushPullMode::Fold, reasons.iishanten)
             };
@@ -1318,6 +1334,7 @@ pub(crate) fn log_push_pull_decision(
         only_caution_open_hand_threat = inputs.has_only_caution_open_hand_threats(),
         combined_threat = inputs.has_combined_threat(),
         selected_normal_discard_hard_safe_for_all_threat_targets = inputs.selected_normal_discard_hard_safe_for_all_threat_targets,
+        selected_normal_discard_open_hand_exact_zero_risk = ?inputs.selected_normal_discard_open_hand_exact_zero_risk,
         offense_min_shanten_after_discard = ?inputs.offense.map(|offense| offense.min_shanten_after_discard),
         offense_acceptance_total_remaining = ?inputs.offense.map(|offense| offense.acceptance_total_remaining),
         offense_acceptance_type_count = ?inputs.offense.map(|offense| offense.acceptance_type_count),
@@ -1559,6 +1576,7 @@ mod tests {
             player_threats,
             open_hand_threats: classify_open_hand_threats(&player_threats),
             selected_normal_discard_hard_safe_for_all_threat_targets: false,
+            selected_normal_discard_open_hand_exact_zero_risk: None,
             iishanten_reach_ron_risk: None,
         }
     }
@@ -4949,6 +4967,61 @@ mod tests {
             (OpenHandThreatLevel::Danger, visible_han),
             (OpenHandThreatLevel::Danger, dealer),
         ]
+    }
+
+    #[test]
+    fn open_hand_iishanten_exact_zero_risk_requires_a_valid_selected_discard_fact() {
+        for (_, facts) in caution_and_danger_facts() {
+            let mut inputs = inputs_with_threats(0, false, false, Some(offense(1, 5, 2)), facts);
+            for fact in [None, Some(false)] {
+                inputs.selected_normal_discard_open_hand_exact_zero_risk = fact;
+                assert_decision(
+                    &inputs,
+                    PushPullMode::Fold,
+                    PushPullReason::IishantenAgainstHighOpenHand,
+                );
+            }
+            inputs.selected_normal_discard_open_hand_exact_zero_risk = Some(true);
+            assert_decision(
+                &inputs,
+                PushPullMode::Push,
+                PushPullReason::ZeroRonRiskIishantenAgainstHighOpenHand,
+            );
+            inputs.selected_normal_discard_hard_safe_for_all_threat_targets = true;
+            assert_decision(
+                &inputs,
+                PushPullMode::Push,
+                PushPullReason::SafeIishantenAgainstHighOpenHand,
+            );
+            inputs.selected_normal_discard_hard_safe_for_all_threat_targets = false;
+            inputs.offense = Some(offense(2, 5, 2));
+            assert_decision(
+                &inputs,
+                PushPullMode::Fold,
+                PushPullReason::TwoOrMoreShantenAgainstHighOpenHand,
+            );
+            inputs.offense = Some(offense(1, 5, 2));
+            inputs.opponent_reach_count = 1;
+            assert_decision(
+                &inputs,
+                PushPullMode::Fold,
+                PushPullReason::IishantenAgainstCombinedThreat,
+            );
+        }
+        let mut reach =
+            inputs_with_threats(1, false, false, Some(offense(1, 5, 2)), no_threat_facts());
+        reach.selected_normal_discard_open_hand_exact_zero_risk = Some(true);
+        assert_decision(
+            &reach,
+            PushPullMode::Fold,
+            PushPullReason::IishantenAgainstReach,
+        );
+        reach.opponent_reach_count = 2;
+        assert_decision(
+            &reach,
+            PushPullMode::Fold,
+            PushPullReason::IishantenAgainstReach,
+        );
     }
 
     #[test]

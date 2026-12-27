@@ -543,7 +543,7 @@ request 単位と候補単位を分けて表示します。
 
 production bot の判断は変わりません。`NodocchiAgent::act()` も `diagnose()` も `--force-fold` の有無で結果が変わらず、この option が `PushPullMode::Fold` を production decision へ注入することもありません。通常診断とは独立した hypothetical evaluation として、既存 Fold defense evaluator を直接実行します。
 
-そのため通常打牌の選択・2手先探索・押し引き判定・Reach / Damaten 判断は走りません。防御 evaluator 自体が必要とする threat facts と exact defense facts は通常どおり使用します。
+そのため通常打牌の選択・2手先探索・押し引き判定・Reach / Damaten 判断は走りません。防御 evaluator 自体が必要とする threat facts と exact defense facts は通常どおり使用します。通常打牌選択後の[副露脅威単独の一向聴維持例外](ai/push-pull.md#副露脅威単独の一向聴における-exact-rt-と安全な代替打牌) も評価しません。`--force-fold` の rank 1 と通常診断の choice 1 が異なる場合があります。
 
 防御 evaluator も routing も candidate ordering の土台も production の Fold defense と同じもので、`--force-fold` 用の防御ロジックを別に持ちません。ranking だけは、そこへ ForcedFold 固有の [fold risk](#手牌内の同一牌枚数と-fold-risk) を重ねます。
 
