@@ -172,6 +172,33 @@ impl TenpaiTsumoValue {
     }
 }
 
+/// 同じ self-tsumo continuation の経路から集約した期待支払いとツモ和了確率。
+///
+/// どちらも選択済みの経路に対する値で、打点なしの確率を最大化するための別探索は行わない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SelfTsumoContinuationValue {
+    /// 期待支払い [[`SELF_TSUMO_VALUE_SCALE`]]。
+    pub expected_payment: u64,
+    /// 打点なしツモ和了確率 [[`TSUMO_PROBABILITY_SCALE`]]。
+    pub hit_probability: u64,
+}
+
+impl SelfTsumoContinuationValue {
+    pub(crate) fn add(self, other: Self) -> Self {
+        Self {
+            expected_payment: self.expected_payment.saturating_add(other.expected_payment),
+            hit_probability: self.hit_probability.saturating_add(other.hit_probability),
+        }
+    }
+
+    pub(crate) fn weighted_by(self, path: SelfTsumoPath) -> Self {
+        Self {
+            expected_payment: path.weighted_continuation(self.expected_payment),
+            hit_probability: path.weighted_continuation(self.hit_probability),
+        }
+    }
+}
+
 /// terminal tenpai へ至る経路1本分の確率。
 ///
 /// 分子は経路上で引く物理牌 variant の残枚数の積、分母は自分が1枚確認するごとに1減る unknown
@@ -251,8 +278,17 @@ impl SelfTsumoPath {
     ///
     /// `経路確率 × terminal continuation` を1回の除算へ畳み、途中で丸めない。
     pub fn expected_payment(self, facts: SelfTsumoFacts, terminal: TenpaiTsumoValue) -> u64 {
+        self.continuation_value(facts, terminal).expected_payment
+    }
+
+    /// 同じ経路・同じ和了可能な待ちから、期待支払いと打点なし和了確率を集約する。
+    pub fn continuation_value(
+        self,
+        facts: SelfTsumoFacts,
+        terminal: TenpaiTsumoValue,
+    ) -> SelfTsumoContinuationValue {
         if terminal.winning_remaining == 0 {
-            return 0;
+            return SelfTsumoContinuationValue::default();
         }
         let hit = tsumo_hit_probability(
             self.terminal_unknown_tiles(facts),
@@ -266,13 +302,16 @@ impl SelfTsumoPath {
         let denominator = u128::from(self.denominator)
             * u128::from(TSUMO_PROBABILITY_SCALE)
             * u128::from(terminal.winning_remaining);
-        u64::try_from(numerator / denominator).unwrap_or(u64::MAX)
+        SelfTsumoContinuationValue {
+            expected_payment: u64::try_from(numerator / denominator).unwrap_or(u64::MAX),
+            hit_probability: self.weighted_continuation(hit),
+        }
     }
 
-    /// この経路の terminal state を起点に求めた continuation value を、経路確率で重み付けする
-    /// [[`SELF_TSUMO_VALUE_SCALE`]]。
+    /// この経路の terminal state を起点に求めた continuation value を、経路確率で重み付けする。
+    /// 期待支払い・打点なし確率のいずれも元の scale を保つ。
     ///
-    /// 手前の経路と、その先で別に求めた期待支払いをつなぐための合成。`value` はこの経路の
+    /// 手前の経路と、その先で別に求めた continuation をつなぐための合成。`value` はこの経路の
     /// terminal state ([`Self::terminal_unknown_tiles`] / [`Self::terminal_own_future_draws`])
     /// を起点に、同じ scale で求めた値を渡す。確率は [`Self::probability`] と同じ分数のまま
     /// 掛け、途中で丸めない。
@@ -320,6 +359,40 @@ mod tests {
         assert!(
             actual.abs_diff(expected) <= 1,
             "actual: {actual}, expected: {expected}"
+        );
+    }
+
+    #[test]
+    fn continuation_hit_probability_uses_the_same_terminal_wait_independently_of_payment() {
+        let facts = SelfTsumoFacts {
+            unknown_tiles: 10,
+            own_future_draws: 2,
+        };
+        let path = SelfTsumoPath::immediate(2, facts.unknown_tiles).unwrap();
+        let winning_remaining = 3;
+        let low = path.continuation_value(
+            facts,
+            TenpaiTsumoValue {
+                winning_remaining,
+                weighted_total: 1300 * 3,
+            },
+        );
+        let high = path.continuation_value(
+            facts,
+            TenpaiTsumoValue {
+                winning_remaining,
+                weighted_total: 8000 * 3,
+            },
+        );
+        // 2/10 で terminal に到達し、残り9枚から1回の自摸で3枚の和了牌を引く。
+        let expected = tsumo_hit_probability(9, 3, 1) * 2 / 10;
+        assert_eq!(low.hit_probability, expected);
+        assert_eq!(high.hit_probability, expected);
+        assert!(high.expected_payment > low.expected_payment);
+        // 既存の scoring が役なし variant を外した結果として W=0 なら和了確率も0。
+        assert_eq!(
+            path.continuation_value(facts, TenpaiTsumoValue::default()),
+            SelfTsumoContinuationValue::default()
         );
     }
 

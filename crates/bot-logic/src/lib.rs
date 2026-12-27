@@ -98,6 +98,7 @@ pub use lookahead::{
     TwoShantenProgressSelfTsumoCandidate, TwoShantenProgressSelfTsumoDiagnostic,
     TwoShantenSelfTsumoCandidate, TwoShantenSelfTsumoDiagnostic, TwoShantenSelfTsumoObserver,
     TwoShantenSelfTsumoScope, awaiting_draw_expected_self_tsumo_value,
+    awaiting_draw_self_tsumo_continuation,
     awaiting_draw_three_shanten_progress_only_self_tsumo_value,
     awaiting_draw_two_shanten_expected_self_tsumo_value,
     awaiting_draw_two_shanten_progress_self_tsumo_value, awaiting_draw_weighted_forward_metric,
@@ -109,7 +110,8 @@ pub use lookahead::{
     forward_metrics_instrumented, forward_metrics_with_lookahead_for_candidate,
     prospective_branch_root_tiles, prospective_branch_tiles_after_draw,
     same_shanten_downstream_value_for_candidate, same_shanten_forward_metric_for_candidate,
-    tenpai_wait_metrics_from_lookahead, three_shanten_progress_only_self_tsumo_value_for_candidate,
+    self_tsumo_continuation_for_candidate, tenpai_wait_metrics_from_lookahead,
+    three_shanten_progress_only_self_tsumo_value_for_candidate,
     three_shanten_progress_self_tsumo_value_for_candidate,
     two_shanten_expected_self_tsumo_value_for_candidate,
     two_shanten_expected_self_tsumo_value_for_candidate_from_progress,
@@ -141,8 +143,8 @@ pub use selection::{
     resolve_two_shanten_expected_self_tsumo_value_axis,
 };
 pub use self_tsumo::{
-    SELF_TSUMO_VALUE_SCALE, SelfTsumoFacts, SelfTsumoHorizon, SelfTsumoPath,
-    TSUMO_PROBABILITY_SCALE, TenpaiTsumoValue, UNTIL_RYUKYOKU_HORIZON_TURN,
+    SELF_TSUMO_VALUE_SCALE, SelfTsumoContinuationValue, SelfTsumoFacts, SelfTsumoHorizon,
+    SelfTsumoPath, TSUMO_PROBABILITY_SCALE, TenpaiTsumoValue, UNTIL_RYUKYOKU_HORIZON_TURN,
     soft_horizon_future_draws, tsumo_hit_probability,
 };
 pub use shanten::{

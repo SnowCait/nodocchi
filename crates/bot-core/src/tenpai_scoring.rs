@@ -675,6 +675,21 @@ mod tests {
         assert_eq!(value.winning_remaining, 4);
         assert_eq!(value.weighted_total % 4, 0);
         assert!(value.weighted_total > 0);
+        // 役なしの4枚は打点なしヒット確率へ混入しない。
+        let facts = bot_logic::SelfTsumoFacts {
+            unknown_tiles: 20,
+            own_future_draws: 2,
+        };
+        let path = bot_logic::SelfTsumoPath::immediate(2, facts.unknown_tiles).unwrap();
+        let continuation = path.continuation_value(facts, value);
+        assert_eq!(
+            continuation.hit_probability,
+            path.weighted_continuation(bot_logic::tsumo_hit_probability(19, 4, 1))
+        );
+        assert!(
+            continuation.hit_probability
+                < path.weighted_continuation(bot_logic::tsumo_hit_probability(19, 8, 1))
+        );
     }
 
     #[test]
