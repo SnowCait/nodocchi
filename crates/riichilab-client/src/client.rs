@@ -167,17 +167,12 @@ pub(crate) fn context_for_request(
         }
     };
 
-    decoded_observation
-        .as_ref()
-        .map(game_context_from_decoded_observation)
-        .unwrap_or_else(|| game_context_from_validation_state(state))
-        .with_post_reach_passed_tiles(state.post_reach_passed_tiles().clone())
-        .with_reaction_source_player(state.reaction_source_player())
-        .with_temporary_passed_tiles(state.temporary_passed_tiles().cloned())
-        .with_same_hand_passed_tiles(state.same_hand_passed_tiles().cloned())
-        .with_history_furiten_facts(state.history_furiten())
-        .with_double_riichi_facts(state.own_double_riichi_facts())
-        .with_riichi_situation_facts(state.riichi_situation_facts())
+    state.context_with_history(
+        decoded_observation
+            .as_ref()
+            .map(game_context_from_decoded_observation)
+            .unwrap_or_else(|| game_context_from_validation_state(state)),
+    )
 }
 
 /// 送信 action から `action sent` INFO ログ用のフィールドを抽出する pure helper。

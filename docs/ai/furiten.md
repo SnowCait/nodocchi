@@ -77,7 +77,7 @@ unknown を `false` と推測しません。一方、1軸でもフリテンが�
 | 経路 | 履歴依存フリテン |
 | --- | --- |
 | RiichiLab live client | legal Hora と実際に送信した action を source of truth に event state を追跡 |
-| RiichiLab capture replay | 単一 request の observation から過去 event を復元できないため unknown |
+| RiichiLab capture replay | 局開始からの server event と legal Hora に対する実際の client action を使用。局開始や Hora の応答を観測できない場合は、不明な軸を unknown にする |
 | JSON scenario | `history_furiten` に指定した値。省略した軸は unknown |
 | Chiihou | 現在の decision API は immutable snapshot から返信を作り結果を match state へ戻す経路がないため unknown |
 

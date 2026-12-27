@@ -1,4 +1,4 @@
-use bot_core::{DoubleRiichiFacts, RiichiSituationFacts};
+use bot_core::{DoubleRiichiFacts, GameContext, RiichiSituationFacts};
 use bot_logic::{HistoryFuritenFacts, TileType};
 
 use crate::protocol::MjaiEvent;
@@ -162,6 +162,18 @@ impl ValidationState {
         self.history_furiten
     }
 
+    /// 局面の observation にイベント履歴を重ねる。live client と capture replay で共有する。
+    pub fn context_with_history(&self, context: GameContext) -> GameContext {
+        context
+            .with_post_reach_passed_tiles(self.post_reach_passed_tiles().clone())
+            .with_reaction_source_player(self.reaction_source_player())
+            .with_temporary_passed_tiles(self.temporary_passed_tiles().cloned())
+            .with_same_hand_passed_tiles(self.same_hand_passed_tiles().cloned())
+            .with_history_furiten_facts(self.history_furiten())
+            .with_double_riichi_facts(self.own_double_riichi_facts())
+            .with_riichi_situation_facts(self.riichi_situation_facts())
+    }
+
     /// 現在 response を待っている直前の打牌者。
     ///
     /// `pending_passed_tile` が無い局面では reaction 元を推測せず `None` を返す。
@@ -311,25 +323,36 @@ impl ValidationState {
 
     /// legal Hora を選ばなかった claim decision を履歴依存フリテンとして記録する。
     ///
-    /// 自摸直後の Hora はツモ和了なので対象外。新局開始を観測できず state が unknown の場合も、
-    /// リーチ状態を false と推測して記録しない。
+    /// 自摸直後の Hora はツモ和了なので対象外。過去の履歴が unknown でも、今回観測した
+    /// 見逃しで同巡内フリテンは確定する。リーチ成立を観測できた場合だけリーチ後見逃しも確定する。
     pub fn on_action_response(&mut self, ron_legal: bool, chose_hora: bool) {
         if !ron_legal || chose_hora || self.own_tsumo_pending_discard {
-            return;
-        }
-        if self.history_furiten.same_turn.is_none()
-            || self.history_furiten.riichi_missed_win.is_none()
-        {
             return;
         }
         let Some(player) = self.seat_id.map(usize::from) else {
             return;
         };
+        self.history_furiten.same_turn = Some(true);
         if self.is_reach_active(player) {
-            self.history_furiten.same_turn = Some(true);
             self.history_furiten.riichi_missed_win = Some(true);
-        } else {
-            self.history_furiten.same_turn = Some(true);
+        }
+    }
+
+    /// Hora が合法だった request の応答が capture に無い場合、見逃しの有無を断定できない。
+    /// 自摸和了の機会は対象外。すでに確定したフリテンは維持する。
+    pub fn on_unobserved_hora_response(&mut self) {
+        if self.own_tsumo_pending_discard {
+            return;
+        }
+        if self.history_furiten.same_turn != Some(true) {
+            self.history_furiten.same_turn = None;
+        }
+        if self
+            .seat_id
+            .is_none_or(|seat| self.is_reach_active(usize::from(seat)))
+            && self.history_furiten.riichi_missed_win != Some(true)
+        {
+            self.history_furiten.riichi_missed_win = None;
         }
     }
 
@@ -541,6 +564,21 @@ mod tests {
                 HistoryFuritenFacts {
                     same_turn: Some(true),
                     riichi_missed_win: Some(false),
+                }
+            );
+        }
+
+        #[test]
+        fn observed_ron_pass_with_unknown_history_keeps_only_unobserved_fact_unknown() {
+            let mut state = ValidationState::new();
+            state.on_start_game(0);
+            state.on_dahai(3, "4p");
+            state.on_action_response(true, false);
+            assert_eq!(
+                state.history_furiten(),
+                HistoryFuritenFacts {
+                    same_turn: Some(true),
+                    riichi_missed_win: None,
                 }
             );
         }

@@ -838,7 +838,7 @@ Summary
 | --- | --- |
 | inline `--hand` | 簡易「何切る」用の上記 baseline を使用 |
 | JSON scenario | 省略 field は従来どおり unknown。必要な fact は JSON で明示 |
-| RiichiLab capture | capture の observation から観測できる fact を使用し、復元できない履歴 fact は unknown |
+| RiichiLab capture | capture の observation、server event、client action から観測・復元できる fact を使用し、復元できない履歴 fact は unknown |
 | production AI | 実際の入力 facts を使用し、unknown を inline baseline で補完しない |
 
 inline baseline は `bot-scenario` の入力補助であり、AI 本体が未知の局面情報を推測するルールではありません。正確な再現には JSON scenario、実戦観測の再生には RiichiLab capture を使用してください。
@@ -1139,19 +1139,15 @@ cargo run -p bot-scenario -- \
 
 再生対象は `direction` が `server` で `type` が `request_action` の record だけです。ただし session
 record は先頭から順に処理し、server の `dahai` 等を live client と同じ validation state へ反映して、
-対象 request の reaction source を復元します。client action や `action_ack` が同じ `request_id` を
-持っていても、`--request-id` の対象件数には数えません。
+対象 request より前の reaction source、通過牌、リーチ状況依存役を復元します。合法な Hora を含む request と同じ ID の client action から履歴依存フリテンも復元します。client action や `action_ack` が同じ `request_id` を持っていても、`--request-id` の対象件数には数えません。
 
 複数の `request_action` を含む file で `--request-id` を省略すると、対象を推測せず error になります。record envelope 自体が壊れている行は skip せず error です。旧 capture 形式 (1行がそのまま `request_action` の raw JSON) は読みません。`--hand` や JSON scenario とは併用できません。
 
-`observation` decoder、`possible_actions` 変換、reaction source の validation state は
+`observation` decoder、`possible_actions` 変換、validation state からの履歴の反映は
 `riichilab-client` の実装を共有します。先頭に capture の出所を表示し、以降は JSON scenario と同じ
 [structured diagnostics](diagnostics.md) です。
 
-単一 request の observation だけでは次を復元できません。
-
-- event 列から積み上げる `post_reach_passed` は空
-- 履歴依存フリテンは unknown
+局の開始からの完全な capture では、live client と同じ `post_reach_passed`、`temporary_passed`、`same_hand_passed`、履歴依存フリテンを反映します。単一 request の observation だけでは通過牌の履歴や履歴依存フリテンを復元できません。Hora が合法だった request の応答が欠落している場合も、見逃しの有無を推測しません。capture の record 欠落はすべてを検出できるわけではないため、欠落のある capture が実対局の入力と一致することは保証しません。
 
 `scores`、`honba`、`kyotaku`、`kyoku` は observation から復元します。`remaining_tiles` は observation に field がありませんが、見えている牌 (全員の河・副露・自分の手牌) から復元します。RiichiLab live client と Chiihou における履歴依存フリテンの違いは [フリテン](ai/furiten.md#入力経路ごとの-known--unknown) を参照してください。
 
@@ -1159,13 +1155,9 @@ record は先頭から順に処理し、server の `dahai` 等を live client �
 
 session capture 内の `request_action` を全件再生し、復元した局面に対して production と同じ `NodocchiAgent::act()` を実行して、その decision latency を request 単位で計測します。同じ capture corpus を revision 間で実行すれば、p50 / p95 / p99 / max や3秒超の件数を同じ方法で比較できます。
 
-計測に使う `GameContext` は replay と同じ経路で、`observation` と capture の server event 列から
-復元します。reaction source は event 列から反映しますが、live client が積み上げる
-`post_reach_passed`、`temporary_passed`、`same_hand_passed`、履歴依存フリテンは引き続き含まれないため、
-capture replay の入力は live client の入力と完全一致しません。復元できない事実は
-[RiichiLab capture の再生](#riichilab-capture-の再生) と同じで、入力経路ごとの known / unknown は
-[フリテン](ai/furiten.md#入力経路ごとの-known--unknown) を参照してください。revision 間の比較では
-同じ capture corpus から同じ入力を復元するので、相対比較の基盤としては有効です。
+計測に使う `GameContext` は replay と同じ経路で、`observation` と capture の server event / client action 列から復元します。履歴が欠落している場合の制約は
+[RiichiLab capture の再生](#riichilab-capture-の再生) と同じです。入力経路ごとの known / unknown は
+[フリテン](ai/furiten.md#入力経路ごとの-known--unknown) を参照してください。
 
 性能比較は release build で行います。debug build の値は最適化後の decision latency と対応しません。
 
