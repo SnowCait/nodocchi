@@ -1396,6 +1396,7 @@ dependencies = [
  "bot-logic",
  "client-logging",
  "futures-util",
+ "rand 0.10.2",
  "riichienv-core",
  "rustls",
  "serde",

@@ -2,6 +2,7 @@
 name = "riichilab-client"
 version.workspace = true
 edition.workspace = true
+default-run = "riichilab-client"
 
 [features]
 test-support = []
@@ -21,3 +22,4 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 riichienv-core = "0.4.10"
+rand = "0.10"

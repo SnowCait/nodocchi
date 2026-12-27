@@ -3,6 +3,7 @@ pub mod cli;
 pub mod client;
 pub mod config;
 pub mod convert;
+pub mod local_play;
 pub mod logging;
 pub mod observation;
 pub mod protocol;
