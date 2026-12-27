@@ -348,6 +348,33 @@ Call / Pass 比較 (速度優先 policy と、2→2 の片和了判定を含む)
 鳴き後の合法打牌で判定します。押し引きのために1向聴の前方評価や terminal scoring をやり直すことは
 ありません。
 
+### 打点を含まない self-tsumo continuation の和了確率
+
+同じ探索結果から、期待支払いに加えて次の確率を取得できます。
+
+```text
+Σ(terminal tenpai へ至る経路確率
+  × terminal tenpai から残り自摸機会内にツモ和了する確率)
+```
+
+`bot_logic::SelfTsumoContinuationValue` の `expected_payment` は従来の期待支払い、
+`hit_probability` は `TSUMO_PROBABILITY_SCALE` を1とする打点なし和了確率です。
+terminal ごとに `TenpaiTsumoValue::winning_remaining` と既存の `tsumo_hit_probability()`
+をそのまま使うため、役なし variant は寄与せず、同じ経路・同じ和了可能な待ちでは打点によって確率は変わりません。
+将来打牌は従来の期待支払い等で選択するため、確率を最大化する別の打牌経路は探索しません。
+
+- 打牌後 (Call 後の候補を含む): `self_tsumo_continuation_for_candidate()`
+- 次の自摸を待つ Pass state: `awaiting_draw_self_tsumo_continuation()`
+- 既に探索済みの1向聴診断: `DiscardLookaheadDiagnostic::self_tsumo_continuation()`
+
+1向聴は既存の手変わり深度、2向聴は既存の Full、3向聴は既存の Progress-only を使います。
+soft horizon、赤黒の物理牌、将来打牌比較、memo は対応する期待支払いと共通です。
+起点の向聴数によって探索の制限が違うため、これは既存 continuation のモデル上の確率であって実戦の和了率ではありません。
+
+未確定の枝は0%にしません。現行 terminal scoring が `TenpaiTsumoValue` として和了可能待ちと打点を
+一緒に確定するため、支払い額だけが未確定な場合も現時点では `None` です。
+この指標は評価基盤として提供し、production の打牌比較・Call/Pass・押し引き policy には追加しません。
+
 ## 1向聴: WeightedProspectiveValue
 
 `expected self-tsumo value` が同値、またはその軸を使えない場合は、受け入れ牌を引いた後に進むテンパイの確定打点まで含めた `weighted prospective value` を比較します。

@@ -227,7 +227,9 @@ use crate::selection::{
     best_discard_selection_index_with_forward_metrics_for_views, forward_target_mask,
     forward_target_mask_for_views, requires_forward_metrics,
 };
-use crate::self_tsumo::{SelfTsumoFacts, SelfTsumoPath, TenpaiTsumoValue};
+use crate::self_tsumo::{
+    SelfTsumoContinuationValue, SelfTsumoFacts, SelfTsumoPath, TenpaiTsumoValue,
+};
 use crate::shanten::{EffectiveShanten, FixedMeldCount};
 use crate::tile::{PhysicalTileVariant, TileId, TileType, physical_tile_variants, seen_red_fives};
 use crate::tile_counts::TileCounts;
@@ -371,7 +373,15 @@ impl DiscardLookaheadDiagnostic {
     /// 寄与 0 になる (未確定ではない)。テンパイへ到達した枝のツモ打点を1つでも確定できない場合と、
     /// 手変わりの枝の先を探索していない場合は 0 点へ潰さず `None`。
     pub fn expected_self_tsumo_value(&self, facts: SelfTsumoFacts) -> Option<u64> {
-        expected_self_tsumo_value_from_draws(&self.draws, facts)
+        Some(self.self_tsumo_continuation(facts)?.expected_payment)
+    }
+
+    /// 構築済みの同じ枝から、期待支払いと打点なし和了確率を返す。
+    pub fn self_tsumo_continuation(
+        &self,
+        facts: SelfTsumoFacts,
+    ) -> Option<SelfTsumoContinuationValue> {
+        self_tsumo_continuation_from_draws(&self.draws, facts)
     }
 }
 
@@ -380,16 +390,27 @@ fn expected_self_tsumo_value_from_draws(
     draws: &[DrawLookaheadDiagnostic],
     facts: SelfTsumoFacts,
 ) -> Option<u64> {
-    let mut total = 0u64;
+    Some(self_tsumo_continuation_from_draws(draws, facts)?.expected_payment)
+}
+
+fn self_tsumo_continuation_from_draws(
+    draws: &[DrawLookaheadDiagnostic],
+    facts: SelfTsumoFacts,
+) -> Option<SelfTsumoContinuationValue> {
+    let mut total = SelfTsumoContinuationValue::default();
     for draw in draws {
         for variant in &draw.variants {
             let value = match draw.transition {
-                DrawTransition::Progress => terminal_self_tsumo_value(variant, facts, || {
-                    SelfTsumoPath::immediate(variant.remaining, facts.unknown_tiles)
-                })?,
-                DrawTransition::SameShanten => same_shanten_self_tsumo_value(variant, facts)?,
+                DrawTransition::Progress => {
+                    terminal_self_tsumo_continuation(variant, facts, || {
+                        SelfTsumoPath::immediate(variant.remaining, facts.unknown_tiles)
+                    })?
+                }
+                DrawTransition::SameShanten => {
+                    same_shanten_self_tsumo_continuation(variant, facts)?
+                }
             };
-            total = total.saturating_add(value);
+            total = total.add(value);
         }
     }
     Some(total)
@@ -677,8 +698,9 @@ pub struct LookaheadInputs<'a> {
 /// 通る。
 #[derive(Default)]
 struct SearchStateMemo {
-    two_shanten: HashMap<ContinuationMemoKey, Option<u64>, CountHasherBuilder>,
-    iishanten: HashMap<ContinuationMemoKey, Option<u64>, CountHasherBuilder>,
+    two_shanten:
+        HashMap<ContinuationMemoKey, Option<SelfTsumoContinuationValue>, CountHasherBuilder>,
+    iishanten: HashMap<ContinuationMemoKey, Option<SelfTsumoContinuationValue>, CountHasherBuilder>,
     next_discard: HashMap<HandState, NextDiscard, CountHasherBuilder>,
     same_shanten_next_discard:
         HashMap<SameShantenNextDiscardKey, Option<SameShantenNextDiscard>, CountHasherBuilder>,
@@ -1317,6 +1339,58 @@ fn forward_metrics_with_lookahead_instrumented(
     (metrics, candidate)
 }
 
+/// 打牌後 (鳴き直後の打牌を含む) の既存 self-tsumo continuation から2つの値を取得する。
+///
+/// 1向聴は既存の手変わり深度、2向聴は Full、3向聴は production と同じ Progress-only。
+/// 独自の打牌比較・追加探索を行わない。対象外、探索途中の値や terminal の和了可能な待ちを
+/// 確定できない場合は `None`。terminal scoring が支払いのみ未確定の場合も、現行の
+/// [`TenpaiTsumoValue`] が待ち枚数と支払いを一緒に返すため `None` になる。
+pub fn self_tsumo_continuation_for_candidate(
+    inputs: &LookaheadInputs,
+    evaluation: &DiscardEvaluation,
+) -> Option<SelfTsumoContinuationValue> {
+    match evaluation.min_shanten_after_discard() {
+        IISHANTEN_SHANTEN => {
+            let facts = inputs.self_tsumo_facts()?;
+            let draws = search(
+                inputs,
+                &inputs.root,
+                evaluation,
+                inputs.same_shanten_continuation_depth.scopes(),
+                Some(facts),
+            )?;
+            self_tsumo_continuation_from_draws(&draws, facts)
+        }
+        RYANSHANTEN_SHANTEN => {
+            let facts = inputs.self_tsumo_facts()?;
+            let branch = CandidateBranch::new(&inputs.root, evaluation)?;
+            two_shanten_continuation(inputs, &branch, &evaluation.acceptance_after_discard, facts)
+        }
+        SANSHANTEN_SHANTEN => {
+            three_shanten_value(inputs, evaluation, IishantenContinuationScope::ProgressOnly)
+        }
+        _ => None,
+    }
+}
+
+/// action 済みで次の自摸を待つ state の対応する continuation。対象の向聴数と探索範囲は
+/// [`self_tsumo_continuation_for_candidate`] と同じ。
+pub fn awaiting_draw_self_tsumo_continuation(
+    inputs: &LookaheadInputs,
+    acceptance: &EffectiveAcceptance,
+) -> Option<SelfTsumoContinuationValue> {
+    match acceptance.current_min_shanten() {
+        IISHANTEN_SHANTEN => awaiting_draw_iishanten_continuation(inputs, acceptance),
+        RYANSHANTEN_SHANTEN => {
+            let facts = inputs.self_tsumo_facts()?;
+            let branch = CandidateBranch::from_waiting_state(&inputs.root);
+            two_shanten_continuation(inputs, &branch, acceptance, facts)
+        }
+        SANSHANTEN_SHANTEN => awaiting_draw_three_shanten_continuation(inputs, acceptance),
+        _ => None,
+    }
+}
+
 /// 既に action が終わり、次の自摸を待っている1向聴 state の self-tsumo continuation。
 ///
 /// 通常の lookahead の「現在打牌後」と同じ Progress / SameShanten 探索、打牌比較、terminal
@@ -1329,6 +1403,13 @@ pub fn awaiting_draw_expected_self_tsumo_value(
     inputs: &LookaheadInputs,
     acceptance: &EffectiveAcceptance,
 ) -> Option<u64> {
+    Some(awaiting_draw_iishanten_continuation(inputs, acceptance)?.expected_payment)
+}
+
+fn awaiting_draw_iishanten_continuation(
+    inputs: &LookaheadInputs,
+    acceptance: &EffectiveAcceptance,
+) -> Option<SelfTsumoContinuationValue> {
     if acceptance.current_min_shanten() != IISHANTEN_SHANTEN {
         return None;
     }
@@ -1339,7 +1420,7 @@ pub fn awaiting_draw_expected_self_tsumo_value(
         inputs.same_shanten_continuation_depth.scopes(),
         Some(facts),
     );
-    expected_self_tsumo_value_from_draws(&draws, facts)
+    self_tsumo_continuation_from_draws(&draws, facts)
 }
 
 /// 既に action が終わり、次の自摸を待っている未テンパイ state の重み付き前方集計値。
@@ -1402,7 +1483,10 @@ pub fn awaiting_draw_two_shanten_progress_self_tsumo_value(
     }
     let facts = inputs.self_tsumo_facts()?;
     let branch = CandidateBranch::from_waiting_state(&inputs.root);
-    two_shanten_progress_self_tsumo_value(inputs, &branch, acceptance, facts, &mut ())
+    Some(
+        two_shanten_progress_continuation(inputs, &branch, acceptance, facts, &mut ())?
+            .expected_payment,
+    )
 }
 
 /// 次の自摸を待つ2向聴 state の ExpectedSelfTsumoValue
@@ -1431,9 +1515,7 @@ pub fn awaiting_draw_two_shanten_expected_self_tsumo_value(
     if acceptance.current_min_shanten() != RYANSHANTEN_SHANTEN {
         return None;
     }
-    let facts = inputs.self_tsumo_facts()?;
-    let branch = CandidateBranch::from_waiting_state(&inputs.root);
-    two_shanten_self_tsumo_value(inputs, &branch, acceptance, facts)
+    Some(awaiting_draw_self_tsumo_continuation(inputs, acceptance)?.expected_payment)
 }
 
 /// 現在打牌後が2向聴の打牌候補1件について、その打牌後の state の ExpectedSelfTsumoValue
@@ -1456,9 +1538,7 @@ pub fn two_shanten_expected_self_tsumo_value_for_candidate(
     if evaluation.min_shanten_after_discard() != RYANSHANTEN_SHANTEN {
         return None;
     }
-    let facts = inputs.self_tsumo_facts()?;
-    let branch = CandidateBranch::new(&inputs.root, evaluation)?;
-    two_shanten_self_tsumo_value(inputs, &branch, &evaluation.acceptance_after_discard, facts)
+    Some(self_tsumo_continuation_for_candidate(inputs, evaluation)?.expected_payment)
 }
 
 /// 現在打牌後が2向聴の打牌候補1件について、計算済みの Progress 寄与に
@@ -1479,7 +1559,8 @@ pub fn two_shanten_expected_self_tsumo_value_for_candidate_from_progress(
     }
     let facts = inputs.self_tsumo_facts()?;
     let branch = CandidateBranch::new(&inputs.root, evaluation)?;
-    two_shanten_self_tsumo_value_from_progress(inputs, &branch, facts, progress_self_tsumo_value)
+    let same_shanten = two_shanten_same_shanten_continuation(inputs, &branch, facts)?;
+    Some(progress_self_tsumo_value.saturating_add(same_shanten.expected_payment))
 }
 
 /// 現在打牌後が2向聴の打牌候補1件について、最初のツモで1向聴へ進む枝だけの
@@ -1492,7 +1573,10 @@ pub fn two_shanten_progress_self_tsumo_value_for_candidate(
     inputs: &LookaheadInputs,
     evaluation: &DiscardEvaluation,
 ) -> Option<u64> {
-    two_shanten_progress_self_tsumo_value_for_candidate_observed(inputs, evaluation, &mut ())
+    Some(
+        two_shanten_progress_continuation_for_candidate(inputs, evaluation, &mut ())?
+            .expected_payment,
+    )
 }
 
 /// [`two_shanten_progress_self_tsumo_value_for_candidate`] と同じ値を、1向聴 continuation を探索
@@ -1505,17 +1589,9 @@ pub fn two_shanten_progress_self_tsumo_value_for_candidate_observed(
     evaluation: &DiscardEvaluation,
     observer: &mut impl TwoShantenProgressContinuationObserver,
 ) -> Option<u64> {
-    if evaluation.min_shanten_after_discard() != RYANSHANTEN_SHANTEN {
-        return None;
-    }
-    let facts = inputs.self_tsumo_facts()?;
-    let branch = CandidateBranch::new(&inputs.root, evaluation)?;
-    two_shanten_progress_self_tsumo_value(
-        inputs,
-        &branch,
-        &evaluation.acceptance_after_discard,
-        facts,
-        observer,
+    Some(
+        two_shanten_progress_continuation_for_candidate(inputs, evaluation, observer)?
+            .expected_payment,
     )
 }
 
@@ -1565,10 +1641,13 @@ pub fn three_shanten_progress_self_tsumo_value_for_candidate(
     inputs: &LookaheadInputs,
     evaluation: &DiscardEvaluation,
 ) -> Option<u64> {
-    three_shanten_value(
-        inputs,
-        evaluation,
-        IishantenContinuationScope::ProgressAndSameShanten,
+    Some(
+        three_shanten_value(
+            inputs,
+            evaluation,
+            IishantenContinuationScope::ProgressAndSameShanten,
+        )?
+        .expected_payment,
     )
 }
 
@@ -1587,7 +1666,10 @@ pub fn three_shanten_progress_only_self_tsumo_value_for_candidate(
     inputs: &LookaheadInputs,
     evaluation: &DiscardEvaluation,
 ) -> Option<u64> {
-    three_shanten_value(inputs, evaluation, IishantenContinuationScope::ProgressOnly)
+    Some(
+        three_shanten_value(inputs, evaluation, IishantenContinuationScope::ProgressOnly)?
+            .expected_payment,
+    )
 }
 
 /// 次の自摸を待つ3向聴 state から、最初のツモで2向聴へ進む枝だけを 1向聴到達後も Progress
@@ -1614,6 +1696,13 @@ pub fn awaiting_draw_three_shanten_progress_only_self_tsumo_value(
     inputs: &LookaheadInputs,
     acceptance: &EffectiveAcceptance,
 ) -> Option<u64> {
+    Some(awaiting_draw_three_shanten_continuation(inputs, acceptance)?.expected_payment)
+}
+
+fn awaiting_draw_three_shanten_continuation(
+    inputs: &LookaheadInputs,
+    acceptance: &EffectiveAcceptance,
+) -> Option<SelfTsumoContinuationValue> {
     if acceptance.current_min_shanten() != SANSHANTEN_SHANTEN {
         return None;
     }
@@ -1634,7 +1723,7 @@ fn three_shanten_value(
     inputs: &LookaheadInputs,
     evaluation: &DiscardEvaluation,
     continuation: IishantenContinuationScope,
-) -> Option<u64> {
+) -> Option<SelfTsumoContinuationValue> {
     if evaluation.min_shanten_after_discard() != SANSHANTEN_SHANTEN {
         return None;
     }
@@ -1656,8 +1745,8 @@ fn three_shanten_progress_self_tsumo_value(
     acceptance: &EffectiveAcceptance,
     facts: SelfTsumoFacts,
     continuation: IishantenContinuationScope,
-) -> Option<u64> {
-    let mut total = 0u64;
+) -> Option<SelfTsumoContinuationValue> {
+    let mut total = SelfTsumoContinuationValue::default();
     for accepted in &acceptance.tiles {
         let drawable = drawable(accepted);
         for variant in branch.variants_of(&drawable) {
@@ -1669,7 +1758,7 @@ fn three_shanten_progress_self_tsumo_value(
             next.own_future_draws = Some(path.terminal_own_future_draws(facts));
             next.iishanten_continuation = continuation;
             let (_, value) = best_two_shanten_progress_discard(&next)?;
-            total = total.saturating_add(path.weighted_continuation(value));
+            total = total.add(value.weighted_by(path));
         }
     }
     Some(total)
@@ -1707,14 +1796,17 @@ fn count_iishanten_continuation_draws(inputs: &LookaheadInputs, draws: &[DrawLoo
 
 // 3→2の到達先では全合法打牌を列挙し、既存 production の2向聴 metric comparator を使う。
 // 比較そのものは合法打牌を明示する入口と共有する。
-fn best_two_shanten_progress_discard(inputs: &LookaheadInputs) -> Option<(DiscardEvaluation, u64)> {
+fn best_two_shanten_progress_discard(
+    inputs: &LookaheadInputs,
+) -> Option<(DiscardEvaluation, SelfTsumoContinuationValue)> {
     let state = &inputs.root;
     let base = inputs.base_evaluations(&state.counts, &state.seen);
     let evaluations: Vec<_> = base
         .iter()
         .map(|evaluation| decorated_evaluation(inputs, state, evaluation).to_evaluation())
         .collect();
-    let (index, value) = best_two_shanten_progress_discard_among(inputs, &evaluations)?;
+    let (index, value, ()) =
+        best_two_shanten_progress_continuation_among_observed(inputs, &evaluations, || {}, || ())?;
     Some((evaluations[index].clone(), value?))
 }
 
@@ -1746,9 +1838,24 @@ pub fn best_two_shanten_progress_discard_among(
 pub fn best_two_shanten_progress_discard_among_observed<T>(
     inputs: &LookaheadInputs,
     evaluations: &[DiscardEvaluation],
+    begin: impl FnMut(),
+    finish: impl FnMut() -> T,
+) -> Option<(usize, Option<u64>, T)> {
+    let (index, value, observation) =
+        best_two_shanten_progress_continuation_among_observed(inputs, evaluations, begin, finish)?;
+    Some((
+        index,
+        value.map(|value| value.expected_payment),
+        observation,
+    ))
+}
+
+fn best_two_shanten_progress_continuation_among_observed<T>(
+    inputs: &LookaheadInputs,
+    evaluations: &[DiscardEvaluation],
     mut begin: impl FnMut(),
     mut finish: impl FnMut() -> T,
-) -> Option<(usize, Option<u64>, T)> {
+) -> Option<(usize, Option<SelfTsumoContinuationValue>, T)> {
     let indices: Vec<usize> = forward_target_mask(evaluations)
         .into_iter()
         .enumerate()
@@ -1764,9 +1871,9 @@ pub fn best_two_shanten_progress_discard_among_observed<T>(
         .map(|evaluation| {
             begin();
             let value = cached_two_shanten_progress(inputs, evaluation);
-            observations.push(finish());
+            observations.push((finish(), value));
             crate::selection::TwoShantenMetrics {
-                expected_self_tsumo_value: value,
+                expected_self_tsumo_value: value.map(|value| value.expected_payment),
             }
         })
         .collect();
@@ -1791,22 +1898,43 @@ pub fn best_two_shanten_progress_discard_among_observed<T>(
             )?
         }
     };
+    // 3向聴への接続でも従来の cohort 単位 unknown を保持する。
+    let (observation, value) = observations.swap_remove(selected);
     Some((
         indices[selected],
-        metrics[selected].expected_self_tsumo_value,
-        observations.swap_remove(selected),
+        metrics[selected].expected_self_tsumo_value.and(value),
+        observation,
     ))
+}
+
+fn two_shanten_progress_continuation_for_candidate(
+    inputs: &LookaheadInputs,
+    evaluation: &DiscardEvaluation,
+    observer: &mut impl TwoShantenProgressContinuationObserver,
+) -> Option<SelfTsumoContinuationValue> {
+    if evaluation.min_shanten_after_discard() != RYANSHANTEN_SHANTEN {
+        return None;
+    }
+    let facts = inputs.self_tsumo_facts()?;
+    let branch = CandidateBranch::new(&inputs.root, evaluation)?;
+    two_shanten_progress_continuation(
+        inputs,
+        &branch,
+        &evaluation.acceptance_after_discard,
+        facts,
+        observer,
+    )
 }
 
 fn cached_two_shanten_progress(
     inputs: &LookaheadInputs,
     evaluation: &DiscardEvaluation,
-) -> Option<u64> {
+) -> Option<SelfTsumoContinuationValue> {
     if evaluation.min_shanten_after_discard() != RYANSHANTEN_SHANTEN {
         return None;
     }
     let Some(memo) = &inputs.search_state_memo else {
-        return two_shanten_progress_self_tsumo_value_for_candidate(inputs, evaluation);
+        return two_shanten_progress_continuation_for_candidate(inputs, evaluation, &mut ());
     };
     let facts = inputs.self_tsumo_facts()?;
     let key = (
@@ -1823,7 +1951,7 @@ fn cached_two_shanten_progress(
         }
         memo.stats.two_shanten_misses += 1;
     }
-    let value = two_shanten_progress_self_tsumo_value_for_candidate(inputs, evaluation);
+    let value = two_shanten_progress_continuation_for_candidate(inputs, evaluation, &mut ());
     memo.borrow_mut().two_shanten.insert(key, value);
     value
 }
@@ -1971,45 +2099,33 @@ fn two_shanten_self_tsumo_target_mask(
 
 // 次の自摸を待つ2向聴 state 1つ分の ExpectedSelfTsumoValue。Progress 枝と、最初の1回だけ許す
 // SameShanten 枝の和。どちらの枝も最初のツモで分かれるため重複しない。
-fn two_shanten_self_tsumo_value(
+fn two_shanten_continuation(
     inputs: &LookaheadInputs,
     branch: &CandidateBranch,
     acceptance: &EffectiveAcceptance,
     facts: SelfTsumoFacts,
-) -> Option<u64> {
-    let progress =
-        two_shanten_progress_self_tsumo_value(inputs, branch, acceptance, facts, &mut ())?;
-    two_shanten_self_tsumo_value_from_progress(inputs, branch, facts, progress)
-}
-
-// Full 値の組み立ては、Progress もここで求める既存経路と、production が
-// 計算済み Progress を渡す経路で共有する。
-fn two_shanten_self_tsumo_value_from_progress(
-    inputs: &LookaheadInputs,
-    branch: &CandidateBranch,
-    facts: SelfTsumoFacts,
-    progress: u64,
-) -> Option<u64> {
-    let same_shanten = two_shanten_same_shanten_self_tsumo_value(inputs, branch, facts)?;
-    Some(progress.saturating_add(same_shanten))
+) -> Option<SelfTsumoContinuationValue> {
+    let progress = two_shanten_progress_continuation(inputs, branch, acceptance, facts, &mut ())?;
+    let same_shanten = two_shanten_same_shanten_continuation(inputs, branch, facts)?;
+    Some(progress.add(same_shanten))
 }
 
 // 最初のツモが1向聴へ進む枝だけの寄与。2向聴 state を起点にする経路はどの段でもこの1本を通る。
-fn two_shanten_progress_self_tsumo_value(
+fn two_shanten_progress_continuation(
     inputs: &LookaheadInputs,
     branch: &CandidateBranch,
     acceptance: &EffectiveAcceptance,
     facts: SelfTsumoFacts,
     observer: &mut impl TwoShantenProgressContinuationObserver,
-) -> Option<u64> {
-    let mut total = 0u64;
+) -> Option<SelfTsumoContinuationValue> {
+    let mut total = SelfTsumoContinuationValue::default();
     for accepted in &acceptance.tiles {
         let drawable = drawable(accepted);
         for variant in branch.variants_of(&drawable) {
             let value = iishanten_continuation_after_progress_draw(
                 inputs, branch, &drawable, variant, facts, observer,
             )?;
-            total = total.saturating_add(value);
+            total = total.add(value);
         }
     }
     Some(total)
@@ -2017,18 +2133,18 @@ fn two_shanten_progress_self_tsumo_value(
 
 // 最初のツモが2向聴を維持する枝だけの寄与。維持する枝はここで1回だけ列挙し、その先は
 // Progress 枝しか進めない。
-fn two_shanten_same_shanten_self_tsumo_value(
+fn two_shanten_same_shanten_continuation(
     inputs: &LookaheadInputs,
     branch: &CandidateBranch,
     facts: SelfTsumoFacts,
-) -> Option<u64> {
-    let mut total = 0u64;
+) -> Option<SelfTsumoContinuationValue> {
+    let mut total = SelfTsumoContinuationValue::default();
     for drawable in branch.same_shanten_drawables(inputs) {
         for variant in branch.variants_of(&drawable) {
             let value = two_shanten_progress_after_same_shanten_draw(
                 inputs, branch, &drawable, variant, facts,
             )?;
-            total = total.saturating_add(value);
+            total = total.add(value);
         }
     }
     Some(total)
@@ -2044,18 +2160,18 @@ fn two_shanten_progress_after_same_shanten_draw(
     drawable: &DrawableTile,
     variant: PhysicalTileVariant,
     facts: SelfTsumoFacts,
-) -> Option<u64> {
+) -> Option<SelfTsumoContinuationValue> {
     let Some(state) = branch.state_after_draw(drawable.tile, variant.tile) else {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     };
     let Some(evaluation) = next_discard(inputs, &state).evaluation else {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     };
     if evaluation.min_shanten_after_discard() != RYANSHANTEN_SHANTEN {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     }
     let Some(next) = CandidateBranch::new(&state, &evaluation) else {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     };
 
     let path = SelfTsumoPath::immediate(variant.remaining, facts.unknown_tiles)?;
@@ -2064,14 +2180,14 @@ fn two_shanten_progress_after_same_shanten_draw(
         unknown_tiles: path.terminal_unknown_tiles(facts),
         own_future_draws: path.terminal_own_future_draws(facts),
     };
-    let value = two_shanten_progress_self_tsumo_value(
+    let value = two_shanten_progress_continuation(
         inputs,
         &next,
         &evaluation.acceptance_after_discard,
         continuation,
         &mut (),
     )?;
-    Some(path.weighted_continuation(value))
+    Some(value.weighted_by(path))
 }
 
 // 1向聴へ進むツモ1枚分の continuation。ツモ後の最良打牌が1向聴のままの枝だけ、その打牌後の
@@ -2086,16 +2202,16 @@ fn iishanten_continuation_after_progress_draw(
     variant: PhysicalTileVariant,
     facts: SelfTsumoFacts,
     observer: &mut impl TwoShantenProgressContinuationObserver,
-) -> Option<u64> {
+) -> Option<SelfTsumoContinuationValue> {
     inputs.count(|stats| stats.two_to_one_variants += 1);
     let Some(state) = branch.state_after_draw(drawable.tile, variant.tile) else {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     };
     let Some(evaluation) = next_discard(inputs, &state).evaluation else {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     };
     if evaluation.min_shanten_after_discard() != IISHANTEN_SHANTEN {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     }
 
     let path = SelfTsumoPath::immediate(variant.remaining, facts.unknown_tiles)?;
@@ -2118,7 +2234,7 @@ fn iishanten_continuation_after_progress_draw(
         let mut memo = memo.borrow_mut();
         if let Some(value) = memo.iishanten.get(key.as_ref().unwrap()).copied() {
             memo.stats.iishanten_hits += 1;
-            return value.map(|value| path.weighted_continuation(value));
+            return value.map(|value| value.weighted_by(path));
         }
         memo.stats.iishanten_misses += 1;
     }
@@ -2139,11 +2255,11 @@ fn iishanten_continuation_after_progress_draw(
             draws,
         });
     })
-    .and_then(|draws| expected_self_tsumo_value_from_draws(&draws, continuation));
+    .and_then(|draws| self_tsumo_continuation_from_draws(&draws, continuation));
     if let Some(memo) = &inputs.search_state_memo {
         memo.borrow_mut().iishanten.insert(key.unwrap(), value);
     }
-    value.map(|value| path.weighted_continuation(value))
+    value.map(|value| value.weighted_by(path))
 }
 
 /// 打牌候補1件について、same-shanten 手変わりの前方集計値を求める。
@@ -3025,77 +3141,79 @@ fn with_prospective_tenpai<T>(
     })
 }
 
-// terminal tenpai へ到達した枝1つ分の期待支払い。
+// terminal tenpai へ到達した枝1つ分の期待支払いと和了確率。
 //
 // テンパイへ到達しない枝は寄与 0 で、テンパイだがツモ打点を確定できない枝だけが `None`。
-fn terminal_self_tsumo_value(
+fn terminal_self_tsumo_continuation(
     variant: &DrawVariantLookaheadDiagnostic,
     facts: SelfTsumoFacts,
     path: impl FnOnce() -> Option<SelfTsumoPath>,
-) -> Option<u64> {
+) -> Option<SelfTsumoContinuationValue> {
     let Some(next) = variant.next_discard.as_ref() else {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     };
     if next.min_shanten_after_discard() != TENPAI_SHANTEN {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     }
     let terminal = variant.tsumo_continuation?;
-    Some(path()?.expected_payment(facts, terminal))
+    Some(path()?.continuation_value(facts, terminal))
 }
 
-// 手変わりの枝1つ分の期待支払い。2手目の打牌後の1向聴からもう1段進めたテンパイを集計する。
+// 手変わりの枝1つ分の期待支払いと和了確率。2手目の打牌後の1向聴からもう1段進めたテンパイを集計する。
 //
 // 2回続けて向聴数を維持する枝は [`SameShantenContinuationDepth::Once`] の探索範囲外で、その場合は
 // 寄与 0 になる (未確定ではない)。追加深度 ([`SameShantenContinuationDepth::Twice`]) を指定した
 // 探索だけが、その枝をもう1段だけ進めて集計する。先の枝を探索していない場合は「この経路を評価していない」ので、
 // 寄与 0 ではなく確定しない値として扱う。
-fn same_shanten_self_tsumo_value(
+fn same_shanten_self_tsumo_continuation(
     variant: &DrawVariantLookaheadDiagnostic,
     facts: SelfTsumoFacts,
-) -> Option<u64> {
+) -> Option<SelfTsumoContinuationValue> {
     if variant.next_discard.is_none() {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     }
 
-    let mut total = 0u64;
+    let mut total = SelfTsumoContinuationValue::default();
     for draw in variant.downstream.as_ref()?.draws.iter() {
         for second in &draw.variants {
             let value = match draw.transition {
-                DrawTransition::Progress => terminal_self_tsumo_value(second, facts, || {
-                    SelfTsumoPath::via_same_shanten(
-                        variant.remaining,
-                        second.remaining,
-                        facts.unknown_tiles,
-                    )
-                })?,
+                DrawTransition::Progress => {
+                    terminal_self_tsumo_continuation(second, facts, || {
+                        SelfTsumoPath::via_same_shanten(
+                            variant.remaining,
+                            second.remaining,
+                            facts.unknown_tiles,
+                        )
+                    })?
+                }
                 DrawTransition::SameShanten => {
-                    second_same_shanten_self_tsumo_value(variant.remaining, second, facts)?
+                    second_same_shanten_self_tsumo_continuation(variant.remaining, second, facts)?
                 }
             };
-            total = total.saturating_add(value);
+            total = total.add(value);
         }
     }
     Some(total)
 }
 
-// 2回続けて向聴数を維持した枝1つ分の期待支払い。3手目の打牌後の1向聴から向聴数を下げるツモで
+// 2回続けて向聴数を維持した枝1つ分の期待支払いと和了確率。3手目の打牌後の1向聴から向聴数を下げるツモで
 // 到達したテンパイだけを集計する。
 //
 // 3回目の手変わりは最大深度 ([`SameShantenContinuationDepth::Twice`]) の外なので追わず、そこは
 // 寄与 0 になる。段数はこの2回で閉じていて、任意深度の再帰へは一般化しない。
-fn second_same_shanten_self_tsumo_value(
+fn second_same_shanten_self_tsumo_continuation(
     first_remaining: u8,
     variant: &DrawVariantLookaheadDiagnostic,
     facts: SelfTsumoFacts,
-) -> Option<u64> {
+) -> Option<SelfTsumoContinuationValue> {
     if variant.next_discard.is_none() {
-        return Some(0);
+        return Some(SelfTsumoContinuationValue::default());
     }
 
-    let mut total = 0u64;
+    let mut total = SelfTsumoContinuationValue::default();
     for draw in variant.downstream.as_ref()?.draws.iter() {
         for third in &draw.variants {
-            let value = terminal_self_tsumo_value(third, facts, || {
+            let value = terminal_self_tsumo_continuation(third, facts, || {
                 SelfTsumoPath::via_same_shanten_twice(
                     first_remaining,
                     variant.remaining,
@@ -3103,7 +3221,7 @@ fn second_same_shanten_self_tsumo_value(
                     facts.unknown_tiles,
                 )
             })?;
-            total = total.saturating_add(value);
+            total = total.add(value);
         }
     }
     Some(total)
@@ -5305,13 +5423,12 @@ mod tests {
     fn expected_paths_value(
         candidate: &DiscardLookaheadDiagnostic,
         facts: SelfTsumoFacts,
+        value: impl Fn(SelfTsumoPath, TenpaiTsumoValue) -> u64,
     ) -> Option<u64> {
         let terminal = |variant: &DrawVariantLookaheadDiagnostic, path: Option<SelfTsumoPath>| {
             let next = variant.next_discard.as_ref()?;
-            (next.min_shanten_after_discard() == TENPAI_SHANTEN).then(|| {
-                path.unwrap()
-                    .expected_payment(facts, variant.tsumo_continuation.unwrap())
-            })
+            (next.min_shanten_after_discard() == TENPAI_SHANTEN)
+                .then(|| value(path.unwrap(), variant.tsumo_continuation.unwrap()))
         };
 
         let mut total = 0u64;
@@ -5372,7 +5489,24 @@ mod tests {
         let value = candidate
             .expected_self_tsumo_value(facts)
             .expect("ツモ打点を確定できる");
-        assert_eq!(Some(value), expected_paths_value(&candidate, facts));
+        assert_eq!(
+            Some(value),
+            expected_paths_value(&candidate, facts, |path, terminal| path
+                .expected_payment(facts, terminal))
+        );
+        let actual = candidate.self_tsumo_continuation(facts).unwrap();
+        let expected_probability = expected_paths_value(&candidate, facts, |path, terminal| {
+            let hit = crate::self_tsumo::tsumo_hit_probability(
+                facts.unknown_tiles - path.own_draws(),
+                terminal.winning_remaining,
+                facts.own_future_draws - path.own_draws(),
+            );
+            path.weighted_continuation(hit)
+        })
+        .unwrap();
+        assert_eq!(actual.expected_payment, value);
+        assert_eq!(actual.hit_probability, expected_probability);
+        assert!(actual.hit_probability > 0);
         assert!(value > 0);
     }
 
@@ -5398,8 +5532,9 @@ mod tests {
                                     second.remaining,
                                     facts.unknown_tiles,
                                 );
-                                total +=
-                                    terminal_self_tsumo_value(second, facts, || path).unwrap_or(0);
+                                total += terminal_self_tsumo_continuation(second, facts, || path)
+                                    .map(|v| v.expected_payment)
+                                    .unwrap_or(0);
                             }
                             DrawTransition::SameShanten if changes == 2 => {
                                 let Some(deeper) = second.downstream.as_ref() else {
@@ -5413,8 +5548,10 @@ mod tests {
                                             third.remaining,
                                             facts.unknown_tiles,
                                         );
-                                        total += terminal_self_tsumo_value(third, facts, || path)
-                                            .unwrap_or(0);
+                                        total +=
+                                            terminal_self_tsumo_continuation(third, facts, || path)
+                                                .map(|v| v.expected_payment)
+                                                .unwrap_or(0);
                                     }
                                 }
                             }
@@ -5561,6 +5698,17 @@ mod tests {
             ),
             expected
         );
+        let paired = self_tsumo_continuation_for_candidate(&original_inputs, evaluation).unwrap();
+        assert_eq!(Some(paired.expected_payment), expected);
+        assert_eq!(
+            awaiting_draw_self_tsumo_continuation(
+                &awaiting_inputs,
+                &evaluation.acceptance_after_discard
+            ),
+            Some(paired)
+        );
+        assert!(paired.hit_probability > 0);
+        assert!(paired.hit_probability <= crate::self_tsumo::TSUMO_PROBABILITY_SCALE);
     }
 
     #[test]
@@ -5613,6 +5761,7 @@ mod tests {
         );
 
         assert_eq!(shallow.expected_self_tsumo_value(facts), None);
+        assert_eq!(shallow.self_tsumo_continuation(facts), None);
     }
 
     #[test]
@@ -5636,6 +5785,7 @@ mod tests {
         );
 
         assert_eq!(candidate.expected_self_tsumo_value(facts), None);
+        assert_eq!(candidate.self_tsumo_continuation(facts), None);
     }
 
     #[test]
@@ -5871,6 +6021,7 @@ mod tests {
                     .unwrap();
                 let next = &evaluations[selected];
                 let (actual, selected_value) = best_two_shanten_progress_discard(&reached).unwrap();
+                let selected_value = selected_value.expected_payment;
                 assert_eq!(&actual, next);
                 assert_eq!(
                     Some(selected_value),
@@ -6035,7 +6186,11 @@ mod tests {
             .iter()
             .filter(|draw| draw.transition == DrawTransition::SameShanten)
             .flat_map(|draw| draw.variants.iter())
-            .map(|variant| same_shanten_self_tsumo_value(variant, facts).expect("確定できる"))
+            .map(|variant| {
+                same_shanten_self_tsumo_continuation(variant, facts)
+                    .map(|v| v.expected_payment)
+                    .expect("確定できる")
+            })
             .sum();
         assert!(same_shanten > 0);
 
@@ -6197,7 +6352,10 @@ mod tests {
 
         let mut shorter = inputs.clone();
         shorter.own_future_draws = Some(0);
-        assert_eq!(cached_two_shanten_progress(&shorter, evaluation), Some(0));
+        assert_eq!(
+            cached_two_shanten_progress(&shorter, evaluation),
+            Some(SelfTsumoContinuationValue::default())
+        );
         assert_eq!(inputs.search_state_memo_stats().two_shanten_misses, 2);
 
         // 見え牌・河・赤5の見え方・物理牌が違う state は key として混ざらない。
@@ -6296,6 +6454,7 @@ mod tests {
         let branch = CandidateBranch::from_waiting_state(&inputs.root);
 
         let mut expected = 0u64;
+        let mut expected_probability = 0u64;
         for accepted in &acceptance.tiles {
             let drawable = drawable(accepted);
             assert_eq!(drawable.shanten_after_draw.min(), IISHANTEN_SHANTEN);
@@ -6334,12 +6493,14 @@ mod tests {
                 );
                 assert_eq!(iishanten_facts.own_future_draws, TEST_OWN_FUTURE_DRAWS - 1);
 
-                let continuation = awaiting_draw_expected_self_tsumo_value(
+                let continuation = awaiting_draw_self_tsumo_continuation(
                     &iishanten_inputs,
                     &awaiting_draw_acceptance(&concealed, fixed_meld_count, &visible),
                 )
                 .expect("1向聴 continuation を確定できる");
-                expected = expected.saturating_add(path.weighted_continuation(continuation));
+                expected = expected
+                    .saturating_add(path.weighted_continuation(continuation.expected_payment));
+                expected_probability += path.weighted_continuation(continuation.hit_probability);
             }
         }
 
@@ -6347,6 +6508,12 @@ mod tests {
             .expect("ツモ打点を確定できる");
         assert!(value > 0);
         assert_eq!(value, expected);
+        let paired =
+            two_shanten_progress_continuation(&inputs, &branch, &acceptance, facts, &mut ())
+                .unwrap();
+        assert_eq!(paired.expected_payment, expected);
+        assert_eq!(paired.hit_probability, expected_probability);
+        assert!(paired.hit_probability > 0);
     }
 
     #[test]
@@ -6573,7 +6740,8 @@ mod tests {
         let progress =
             awaiting_draw_two_shanten_progress_self_tsumo_value(&state.inputs, &state.acceptance)
                 .expect("ツモ打点を確定できる");
-        let same_shanten = two_shanten_same_shanten_self_tsumo_value(&state.inputs, &branch, facts)
+        let same_shanten = two_shanten_same_shanten_continuation(&state.inputs, &branch, facts)
+            .map(|v| v.expected_payment)
             .expect("ツモ打点を確定できる");
         let value =
             awaiting_draw_two_shanten_expected_self_tsumo_value(&state.inputs, &state.acceptance)
@@ -6582,6 +6750,24 @@ mod tests {
         assert!(progress > 0);
         assert!(same_shanten > 0);
         assert_eq!(value, progress + same_shanten);
+        let paired =
+            awaiting_draw_self_tsumo_continuation(&state.inputs, &state.acceptance).unwrap();
+        let progress_pair = two_shanten_progress_continuation(
+            &state.inputs,
+            &branch,
+            &state.acceptance,
+            facts,
+            &mut (),
+        )
+        .unwrap();
+        let same_pair =
+            two_shanten_same_shanten_continuation(&state.inputs, &branch, facts).unwrap();
+        assert_eq!(paired.expected_payment, value);
+        assert_eq!(
+            paired.hit_probability,
+            progress_pair.hit_probability + same_pair.hit_probability
+        );
+        assert!(same_pair.hit_probability > 0);
     }
 
     #[test]
@@ -6612,7 +6798,8 @@ mod tests {
 
         assert!(expected > 0);
         assert_eq!(
-            two_shanten_same_shanten_self_tsumo_value(&state.inputs, &branch, facts),
+            two_shanten_same_shanten_continuation(&state.inputs, &branch, facts)
+                .map(|v| v.expected_payment),
             Some(expected)
         );
     }
@@ -6654,6 +6841,7 @@ mod tests {
                 .expect("ツモ打点を確定できる"),
         );
 
+        let actual = actual.expected_payment;
         assert!(actual > 0);
         assert_eq!(actual, progress_only);
         assert!(
@@ -6784,6 +6972,14 @@ mod tests {
             awaiting_draw_three_shanten_progress_only_self_tsumo_value(&awaiting, &acceptance),
             Some(progress)
         );
+        let paired = self_tsumo_continuation_for_candidate(&inputs, evaluation).unwrap();
+        assert_eq!(Some(paired.expected_payment), Some(progress));
+        assert_eq!(
+            awaiting_draw_self_tsumo_continuation(&awaiting, &acceptance),
+            Some(paired)
+        );
+        assert!(paired.hit_probability > 0);
+        assert!(paired.hit_probability <= crate::self_tsumo::TSUMO_PROBABILITY_SCALE);
     }
 
     #[test]
@@ -6830,6 +7026,14 @@ mod tests {
             awaiting_draw_two_shanten_progress_self_tsumo_value(&awaiting, &acceptance),
             Some(progress)
         );
+        let paired = self_tsumo_continuation_for_candidate(&inputs, evaluation).unwrap();
+        assert_eq!(Some(paired.expected_payment), Some(value));
+        assert_eq!(
+            awaiting_draw_self_tsumo_continuation(&awaiting, &acceptance),
+            Some(paired)
+        );
+        assert!(paired.hit_probability > 0);
+        assert!(paired.hit_probability <= crate::self_tsumo::TSUMO_PROBABILITY_SCALE);
     }
 
     #[test]
