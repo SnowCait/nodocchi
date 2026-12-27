@@ -6,7 +6,7 @@ use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 use bot_core::NormalAgent;
-use riichienv_core::action::{Action, ActionType};
+use riichienv_core::action::Action;
 use riichienv_core::observation::Observation;
 use riichienv_core::rule::GameRule;
 use riichienv_core::state::GameState;
@@ -93,14 +93,13 @@ fn observation_for_seat(game: &mut GameState, seat: u8) -> Observation {
 }
 
 struct Candidate {
-    action: Action,
+    actions: Vec<Action>,
     raw: Value,
     possible: MjaiPossibleAction,
 }
 
-// Keep one representative engine action per MJAI action. Different physical
-// copies of normal tiles have identical MJAI names; prefer the actual drawn
-// tile for a discard of that name, matching the existing response conversion.
+// Expose one candidate per MJAI action to the agent, while retaining all
+// physical engine actions that can match the response's tsumogiri flag.
 fn action_candidates(observation: &Observation) -> Result<Vec<Candidate>, Box<dyn Error>> {
     let mut candidates: Vec<Candidate> = Vec::new();
     for action in observation.legal_actions_method() {
@@ -110,12 +109,10 @@ fn action_candidates(observation: &Observation) -> Result<Vec<Candidate>, Box<dy
             .iter_mut()
             .find(|candidate| candidate.possible == possible)
         {
-            if action.action_type == ActionType::Discard && action.tile == observation.drawn_tile {
-                existing.action = action;
-            }
+            existing.actions.push(action);
         } else {
             candidates.push(Candidate {
-                action,
+                actions: vec![action],
                 raw,
                 possible,
             });
@@ -127,17 +124,25 @@ fn action_candidates(observation: &Observation) -> Result<Vec<Candidate>, Box<dy
 fn response_candidate(
     candidates: &[Candidate],
     response: &MjaiAction,
+    drawn_tile: Option<u8>,
 ) -> Result<Action, Box<dyn Error>> {
     let mut possible: MjaiPossibleAction = serde_json::from_value(serde_json::to_value(response)?)?;
-    // The protocol expresses tsumogiri in responses, not in engine action
-    // names. The representative discard already prefers the drawn tile.
-    if let MjaiPossibleAction::Dahai { tsumogiri, .. } = &mut possible {
-        *tsumogiri = None;
-    }
+    // Match the MJAI name first, then disambiguate identical physical tiles
+    // using the response flag. An omitted flag keeps the engine's candidate
+    // order, as in RiichiEnv's MJAI selector.
+    let tsumogiri = match &mut possible {
+        MjaiPossibleAction::Dahai { tsumogiri, .. } => tsumogiri.take(),
+        _ => None,
+    };
     candidates
         .iter()
         .find(|candidate| candidate.possible == possible)
-        .map(|candidate| candidate.action.clone())
+        .and_then(|candidate| {
+            candidate.actions.iter().find(|action| {
+                tsumogiri.is_none_or(|expected| (action.tile == drawn_tile) == expected)
+            })
+        })
+        .cloned()
         .ok_or_else(|| format!("response has no matching legal engine action: {response:?}").into())
 }
 
@@ -247,7 +252,7 @@ fn play_match(
                         )
                     })
                     .ok_or_else(|| format!("agent at seat {seat} produced no legal response"))?;
-            let action = response_candidate(&candidates, &response)?;
+            let action = response_candidate(&candidates, &response, observation.drawn_tile)?;
             tracing::info!(?response, "action selected");
             state.on_action_response(
                 possible_actions
@@ -381,6 +386,49 @@ mod tests {
             ]
         );
         assert!(Options::parse(["--agents", "normal,tsumogiri"].map(str::to_owned)).is_err());
+    }
+
+    #[test]
+    fn discard_response_respects_tsumogiri_and_red_tile_variants() {
+        // The real engine's seed 800 initial hand contains normal 5s (89),
+        // red 5s (88) and a drawn normal 5s (91), all legal discards.
+        let mut game = GameState::new(2, false, Some(800), 0, GameRule::default_tenhou());
+        let observation = observation_for_seat(&mut game, 0);
+        assert_eq!(observation.drawn_tile, Some(91));
+        let candidates = action_candidates(&observation).unwrap();
+        let response = |pai: &str, tsumogiri| MjaiAction::Dahai {
+            actor: 0,
+            pai: pai.to_string(),
+            tsumogiri,
+            request_id: Some(1),
+        };
+        for (pai, tsumogiri, expected) in [
+            ("5s", Some(true), 91),
+            ("5s", Some(false), 89),
+            ("5s", None, 89),
+            ("5sr", Some(false), 88),
+            ("5sr", None, 88),
+        ] {
+            let action = response_candidate(
+                &candidates,
+                &response(pai, tsumogiri),
+                observation.drawn_tile,
+            )
+            .unwrap();
+            assert_eq!(
+                action.action_type,
+                riichienv_core::action::ActionType::Discard
+            );
+            assert_eq!(action.tile, Some(expected), "{pai} {tsumogiri:?}");
+        }
+        assert!(
+            response_candidate(
+                &candidates,
+                &response("5sr", Some(true)),
+                observation.drawn_tile,
+            )
+            .is_err()
+        );
     }
 
     #[test]
