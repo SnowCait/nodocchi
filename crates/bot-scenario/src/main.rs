@@ -645,6 +645,31 @@ mod tests {
     }
 
     #[test]
+    fn issue_378_genbutsu_iishanten_discards_push_against_a_single_reach() {
+        // 実戦ログから局面のみを再構成した regression。以前は現物の通常打牌を避けて
+        // 516 では 4m、1061 では 5m を切り、二向聴に戻っていた。
+        for (id, discard) in [(516, "9p"), (1061, "2p")] {
+            let path = format!(
+                "{}/scenarios/issue_378_safe_iishanten_{id}.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let output = run([path, "--summary-only".to_string()]).unwrap();
+
+            assert!(
+                output.starts_with(&format!(
+                    "Summary\n  choice 1: {discard}\n  choice 1 source: NormalDiscard"
+                )),
+                "{output}"
+            );
+            assert!(output.contains("  push/pull: Push"), "{output}");
+            assert!(
+                output.contains("  push/pull reason: SafeIishantenAgainstReach"),
+                "{output}"
+            );
+        }
+    }
+
+    #[test]
     fn a_genbutsu_tenpai_discard_pushes_against_a_reach_in_the_summary() {
         // 実戦ログ相当の regression。通常打牌 selector が選ぶ 9m はテンパイを維持し、
         // かつ唯一のリーチ者への現物。従来はここで Fold して防御 fallback の 1m を切り、

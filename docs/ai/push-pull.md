@@ -94,7 +94,7 @@ Caution-only で通常打牌後がテンパイ (`min_shanten_after_discard <= 0`
 | Combined threat に対する一向聴 (攻撃価値・hard-safe によらない) | `Fold` | `IishantenAgainstCombinedThreat` |
 | リーチ者2人以上の Riichi threat に対する一向聴 (攻撃価値・hard-safe によらない) | `Fold` | `IishantenAgainstReach` |
 | リーチ者1人の Riichi threat / actionable OpenHandThreat 単独で ExpectedSelfTsumoValue が threshold 以上の一向聴 | `Push` | `ValuableIishantenAgainstReach` / `ValuableIishantenAgainstHighOpenHand` |
-| actionable OpenHandThreat 単独で、選択した一向聴打牌が全 actionable target に hard-safe | `Push` | `SafeIishantenAgainstHighOpenHand` |
+| 単独リーチ / actionable OpenHandThreat 単独で、選択した一向聴打牌が全 threat target に hard-safe | `Push` | `SafeIishantenAgainstReach` / `SafeIishantenAgainstHighOpenHand` |
 | それ以外の一向聴 | `Fold` | `IishantenAgainst*` |
 | actionable OpenHandThreat 単独で、選択したちょうど二向聴の打牌が全 actionable target に hard-safe | `Push` | `SafeTwoShantenAgainstHighOpenHand` |
 | それ以外の二向聴以上 | `Fold` | `TwoOrMoreShantenAgainst*` |
@@ -104,7 +104,7 @@ Caution-only で通常打牌後がテンパイ (`min_shanten_after_discard <= 0`
 | 打牌後 | 選択打牌が全 threat target に hard-safe なときの扱い |
 | --- | --- |
 | テンパイ | Riichi / actionable OpenHandThreat / Combined のすべてで `Push` ([選択打牌の hard-safe 例外](#選択打牌の-hard-safe-例外)) |
-| 一向聴 | actionable OpenHandThreat 単独だけ `Push` ([一向聴の選択打牌 hard-safe 例外](#一向聴の選択打牌-hard-safe-例外)) |
+| 一向聴 | 単独リーチ / actionable OpenHandThreat 単独で `Push` ([一向聴の選択打牌 hard-safe 例外](#一向聴の選択打牌-hard-safe-例外)) |
 | 二向聴 | actionable OpenHandThreat 単独だけ `Push` ([二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外)) |
 | 三向聴以上 | `Fold` |
 
@@ -129,7 +129,7 @@ Caution-only で通常打牌後がテンパイ (`min_shanten_after_discard <= 0`
 
 自分が親かどうかでは threshold を変えません。一向聴の受け入れや簡易打点 proxy は diagnostics に残しますが、現在の Push/Pull 判定には使いません。
 
-選択打牌の hard-safe 例外と [Caution-only のテンパイ](#caution-only-のテンパイ) の例外はテンパイが対象です。一向聴は下の [一向聴の攻撃価値](#一向聴の攻撃価値) と、actionable OpenHandThreat 単独に限った [一向聴の選択打牌 hard-safe 例外](#一向聴の選択打牌-hard-safe-例外)、二向聴は actionable OpenHandThreat 単独に限った [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) だけで、それ以外の二向聴以上は従来どおり `Fold` です。Caution-only の例外は actionable target に `Danger` が1人でも含まれる場合は使いません。Riichi threat、Combined threat でも使わず、従来の strong-tenpai threshold を維持します。
+選択打牌の hard-safe 例外と [Caution-only のテンパイ](#caution-only-のテンパイ) の例外はテンパイが対象です。一向聴は下の [一向聴の攻撃価値](#一向聴の攻撃価値) と、単独リーチ / actionable OpenHandThreat 単独の [一向聴の選択打牌 hard-safe 例外](#一向聴の選択打牌-hard-safe-例外)、二向聴は actionable OpenHandThreat 単独に限った [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) だけで、それ以外の二向聴以上は従来どおり `Fold` です。Caution-only の例外は actionable target に `Danger` が1人でも含まれる場合は使いません。Riichi threat、Combined threat でも使わず、従来の strong-tenpai threshold を維持します。
 
 ## 選択打牌の hard-safe 例外
 
@@ -158,7 +158,7 @@ reason は threat の種類ごとに分かれるので、diagnostics からど�
 
 - 手牌内に安全牌があるだけでは適用しません。通常打牌 selector が実際に選んだ打牌そのものが hard-safe である必要があります。テンパイ維持打牌以外の別候補を探索して `Push` にすることもありません。
 - hard-safe ではないスジ・ハーフスジ・ワンチャンス・exact model risk の低さは根拠にしません。
-- 打牌後がテンパイの場合が対象です。一向聴と二向聴は actionable OpenHandThreat 単独だけ [一向聴の選択打牌 hard-safe 例外](#一向聴の選択打牌-hard-safe-例外) / [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) があり、三向聴以上には広げません。
+- 打牌後がテンパイの場合が対象です。一向聴は単独リーチ / actionable OpenHandThreat 単独に [一向聴の選択打牌 hard-safe 例外](#一向聴の選択打牌-hard-safe-例外) があり、二向聴は actionable OpenHandThreat 単独に [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) があります。三向聴以上には広げません。
 - `post_reach_passed` や一時通過牌の扱いは、各 threat の防御が既に hard-safe としている semantics をそのまま使います。
 
 ## 一向聴の攻撃価値
@@ -189,7 +189,7 @@ threshold の選択は `iishanten_push_expected_self_tsumo_min()` の1か所に�
 
 ExpectedSelfTsumoValue はテンパイの残枚数加重合計とは別の数値系なので、同じ threshold で比較しません。
 
-値を確認できない場合 (材料が揃わない局面、打点を確定できない枝がある候補) は `Fold` です。受け入れ枚数・一向聴形・weighted tenpai wait・weighted prospective value・簡易打点 proxy・ドラ枚数へは fallback しません。一向聴から押すのはリスクが高いので、十分な攻撃価値を確認できた場合だけ押す保守的な policy にしています。
+値を確認できない場合 (材料が揃わない局面、打点を確定できない枝がある候補) は攻撃価値では押さず、選択打牌が hard-safe でなければ `Fold` です。受け入れ枚数・一向聴形・weighted tenpai wait・weighted prospective value・簡易打点 proxy・ドラ枚数へは fallback しません。一向聴から押すのはリスクが高いので、hard-safe な選択打牌を除き、十分な攻撃価値を確認できた場合だけ押す保守的な policy にしています。
 
 二向聴以上ではこの値を使いません。
 
@@ -197,7 +197,7 @@ ExpectedSelfTsumoValue はテンパイの残枚数加重合計とは別の数値
 
 リーチ者1人の Riichi threat (Combined threat ではない) で通常打牌後がちょうど一向聴の局面では、将来の policy 検討のため、打牌後も一向聴を維持する候補の exact ron-risk (`R/T`) を production 経路で計算し `PushPullInputs::iishanten_reach_ron_risk` に保持します。選択打牌の `R` / `T`、一向聴候補中の最小 `R/T`、選択打牌の risk 順位などの compact summary で、詳細は [防御](defense.md#単独リーチ--1向聴の-exact-rt-観測-pushpull-用policy-未接続) を参照してください。
 
-**現時点では `decide_push_pull()` はこの値を読みません。** Push/Fold は上の ExpectedSelfTsumoValue threshold だけで決まり、`R/T` は実放銃確率ではない観測値として debug log に出すだけです。複数リーチ・Combined threat・actionable OpenHandThreat 単独・テンパイ・二向聴以上では計算しません。
+**現時点では `decide_push_pull()` はこの値を読みません。** Push/Fold は上の ExpectedSelfTsumoValue threshold と既存 hard-safe fact で決まり、`R/T` は実放銃確率ではない観測値として debug log に出すだけです。複数リーチ・Combined threat・actionable OpenHandThreat 単独・テンパイ・二向聴以上では計算しません。
 
 ### 複数リーチの一向聴
 
@@ -215,17 +215,17 @@ ExpectedSelfTsumoValue はテンパイの残枚数加重合計とは別の数値
 
 ## 一向聴の選択打牌 hard-safe 例外
 
-actionable OpenHandThreat 単独 (他家リーチなし) の一向聴では、ExpectedSelfTsumoValue が threshold 未満、または確認できなくても、通常打牌 selector が選んだ一向聴打牌そのものが全 actionable target に hard-safe なら `Push` します。reason は `SafeIishantenAgainstHighOpenHand` です。
+単独リーチ / actionable OpenHandThreat 単独 (他家リーチなし) の一向聴では、ExpectedSelfTsumoValue が threshold 未満、または確認できなくても、通常打牌 selector が選んだ一向聴打牌そのものが全 threat target に hard-safe なら `Push` します。reason はそれぞれ `SafeIishantenAgainstReach` / `SafeIishantenAgainstHighOpenHand` です。
 
 | 条件 | mode | reason |
 | --- | --- | --- |
-| ExpectedSelfTsumoValue が threshold 以上 | `Push` | `ValuableIishantenAgainstHighOpenHand` |
-| actionable OpenHandThreat 単独で、選択打牌が全 actionable target に hard-safe | `Push` | `SafeIishantenAgainstHighOpenHand` |
-| それ以外 | `Fold` | `IishantenAgainstHighOpenHand` |
+| ExpectedSelfTsumoValue が threshold 以上 | `Push` | `ValuableIishantenAgainstReach` / `ValuableIishantenAgainstHighOpenHand` |
+| 選択打牌が全 threat target に hard-safe | `Push` | `SafeIishantenAgainstReach` / `SafeIishantenAgainstHighOpenHand` |
+| それ以外 | `Fold` | `IishantenAgainstReach` / `IishantenAgainstHighOpenHand` |
 
-ExpectedSelfTsumoValue の条件を先に評価するので、両方を満たす場合は `ValuableIishantenAgainstHighOpenHand` のままです。hard-safe の判定はテンパイの [選択打牌の hard-safe 例外](#選択打牌の-hard-safe-例外) と同じ fact をそのまま使い、手牌内の別の安全牌は根拠にしません。新しい threshold・倍率・受け入れ枚数・一向聴形の条件も加えません。
+ExpectedSelfTsumoValue の条件を先に評価するので、両方を満たす場合は対応する `ValuableIishantenAgainst*` のままです。hard-safe の判定はテンパイの [選択打牌の hard-safe 例外](#選択打牌の-hard-safe-例外) と同じ fact をそのまま使い、手牌内の別の安全牌は根拠にしません。新しい threshold・倍率・受け入れ枚数・一向聴形の条件も加えません。
 
-リーチ者1人の Riichi threat の一向聴にはこの例外を適用せず、ExpectedSelfTsumoValue の threshold だけで判断します。リーチ者2人以上の Riichi threat と Combined threat の一向聴は一律 `Fold` です ([複数リーチの一向聴](#複数リーチの一向聴) / [Combined threat の一向聴](#combined-threat-の一向聴))。二向聴は下の [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) を参照してください。
+単独リーチの場合はそのリーチ者への現物が根拠です。exact R/T が0と表示されても、それだけでは hard-safe とみなしません。リーチ者2人以上の Riichi threat と Combined threat の一向聴は一律 `Fold` です ([複数リーチの一向聴](#複数リーチの一向聴) / [Combined threat の一向聴](#combined-threat-の一向聴))。二向聴は下の [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) を参照してください。
 
 ## 二向聴の選択打牌 hard-safe 例外
 

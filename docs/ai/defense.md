@@ -142,7 +142,7 @@ exact path を使うのは、**全リーチ者**の exact model が利用可能�
 
 #### 対象
 
-次をすべて満たす局面だけで評価します。現在も [`ValuableIishantenAgainstReach` / `IishantenAgainstReach`](push-pull.md#一向聴の攻撃価値) の対象になる単独リーチ1向聴局面です。
+次をすべて満たす局面だけで評価します。現在も [`ValuableIishantenAgainstReach` / `SafeIishantenAgainstReach` / `IishantenAgainstReach`](push-pull.md#一向聴の攻撃価値) の対象になる単独リーチ1向聴局面です。
 
 - 他家リーチ者がちょうど1人
 - actionable OpenHandThreat が同時にいない (Combined threat ではない)

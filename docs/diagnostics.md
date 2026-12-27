@@ -408,6 +408,8 @@ Push/Pull
 
 `SafeTenpaiAgainstReach` / `SafeTenpaiAgainstHighOpenHand` / `SafeTenpaiAgainstCombinedThreat` は、通常打牌 selector が選んだ打牌後がテンパイで、その打牌そのものが現在の全 threat target に hard-safe だったため strong-tenpai threshold 未満でも押した、という reason です。threat の種類ごとに分かれるので、リーチ者に対して safe だったのか、`High` の非リーチ相手に対して safe だったのか、複合 threat の全 target に対して safe だったのかが reason だけで分かります。hard-safe の根拠は target の種類ごとに防御の source of truth と同じで、リーチ者はそのリーチ者への現物、`High` の非リーチ相手は本人の河または現在有効な一時通過牌です。スジ・ワンチャンス・exact model risk の低さは根拠になりません。意味は [選択打牌の hard-safe 例外](ai/push-pull.md#選択打牌の-hard-safe-例外) を参照してください。
 
+`SafeIishantenAgainstReach` は、単独リーチの局面で通常打牌 selector が選んだ打牌後が一向聴で、その打牌自体がリーチ者への現物であるため、ExpectedSelfTsumoValue が threshold 未満または unknown でも押した reason です。exact R/T の表示値のみで判定しません。
+
 `SafeIishantenAgainstHighOpenHand` は、High OpenHandThreat 単独の局面で、通常打牌 selector が選んだ打牌後が一向聴で、その打牌そのものが全 `High` target に hard-safe だったため ExpectedSelfTsumoValue の threshold 未満でも押した、という reason です。threshold を満たして押した `ValuableIishantenAgainstHighOpenHand` とは区別されます。Riichi threat と Combined threat の一向聴にはこの reason は出ません。意味は [一向聴の選択打牌 hard-safe 例外](ai/push-pull.md#一向聴の選択打牌-hard-safe-例外) を参照してください。
 
 `SafeTwoShantenAgainstHighOpenHand` は、High OpenHandThreat 単独の局面で、通常打牌 selector が選んだ打牌後がちょうど二向聴で、その打牌そのものが全 `High` target に hard-safe だったため押した、という reason です。根拠は相手の推定打点ではなく選択打牌の hard-safe fact だけです。hard-safe でない二向聴と三向聴以上は `TwoOrMoreShantenAgainstHighOpenHand` のままで、Riichi threat と Combined threat の二向聴にはこの reason は出ません。意味は [二向聴の選択打牌 hard-safe 例外](ai/push-pull.md#二向聴の選択打牌-hard-safe-例外) を参照してください。
