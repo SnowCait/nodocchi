@@ -30,7 +30,7 @@
 //! 引き継ぐため、どの variant も通常打牌評価と同じ文脈で評価できる。
 //!
 //! - 副露済み面子数・見え牌・場風・自風・ドラ表示牌: すべて通常打牌評価と同じ値を反映する
-//! - 役牌 (`discarded_value_honor_count`): 牌種と場風・自風だけで決まるので必ず反映する
+//! - 役牌 (`discarded_value_honor`): 牌種と場風・自風だけで決まるので必ず反映する
 //! - 通常ドラ / 赤ドラ: 仮想ツモ牌も物理牌が決まるので通常打牌評価と同じ経路で反映する
 //! - 1手目に切る物理牌: 通常打牌評価が合法 Dahai に合わせて確定した牌をそのまま除去する
 //!
@@ -3682,7 +3682,7 @@ mod tests {
 
         // 役牌は牌種と場風・自風だけで決まるので、赤5の曖昧さとは無関係に必ず反映される。
         assert_eq!(
-            next.discarded_value_honor_count,
+            next.discarded_value_honor.count(),
             u8::from(
                 next.discard
                     .is_value_honor(situation.round_wind, situation.seat_wind)

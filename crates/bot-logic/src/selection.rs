@@ -1491,7 +1491,7 @@ mod tests {
             shape_penalty: 0,
             floating_tile_value: 0,
             discarded_dora_count: 0,
-            discarded_value_honor_count: 0,
+            discarded_value_honor: crate::ValueHonorKind::None,
             discards_red_five: false,
             discards_isolated_tile: false,
             standard_iishanten_shape_after_discard: IishantenShape::Unknown,
@@ -3682,7 +3682,9 @@ mod tests {
             ),
             (
                 "ValueHonor",
-                |evaluations, _| evaluations[1].discarded_value_honor_count = 1,
+                |evaluations, _| {
+                    evaluations[1].discarded_value_honor = crate::ValueHonorKind::Single
+                },
                 DiscardComparisonReason::ValueHonor,
             ),
             (

@@ -1033,8 +1033,9 @@ fn format_normal_discard_candidate(
         evaluation.discarded_dora_count
     ));
     lines.push(format!(
-        "  discarded value honor: {}",
-        evaluation.discarded_value_honor_count
+        "  discarded value honor: {} ({:?})",
+        evaluation.discarded_value_honor.count(),
+        evaluation.discarded_value_honor
     ));
     lines.push(format!(
         "  red five: {}",

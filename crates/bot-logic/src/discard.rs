@@ -13,6 +13,27 @@ use crate::shanten::{EffectiveShanten, FixedMeldCount};
 use crate::tile::{TileId, TileType, count_indicated_dora};
 use crate::tile_counts::TileCounts;
 
+/// 自分にとっての役牌の種類。多向聴の孤立字牌では列挙順が切りやすい順になる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValueHonorKind {
+    None,
+    RoundWind,
+    /// 三元牌、または片方の風が不明で区別できない一翻役牌。
+    Single,
+    SeatWind,
+    DoubleWind,
+}
+
+impl ValueHonorKind {
+    pub fn count(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::DoubleWind => 2,
+            Self::RoundWind | Self::Single | Self::SeatWind => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscardEvaluation {
     pub discard: TileType,
@@ -26,7 +47,7 @@ pub struct DiscardEvaluation {
     pub shape_penalty: i16,
     pub floating_tile_value: i16,
     pub discarded_dora_count: u8,
-    pub discarded_value_honor_count: u8,
+    pub discarded_value_honor: ValueHonorKind,
     pub discards_red_five: bool,
     /// この打牌が純粋な手牌構造上の孤立単騎牌を切るかどうか。判定は手牌構造だけに基づき、
     /// visible tiles や特殊牌情報の影響を受けない。[`floating_tile_value_breakdown_for_discard`]
@@ -68,7 +89,7 @@ impl DiscardEvaluation {
             shape_penalty: self.shape_penalty,
             floating_tile_value: self.floating_tile_value,
             discarded_dora_count: self.discarded_dora_count,
-            discarded_value_honor_count: self.discarded_value_honor_count,
+            discarded_value_honor: self.discarded_value_honor,
             discards_red_five: self.discards_red_five,
             discards_isolated_tile: self.discards_isolated_tile,
             standard_iishanten_shape_after_discard: self.standard_iishanten_shape_after_discard,
@@ -91,7 +112,7 @@ pub(crate) struct DiscardEvaluationView<'a> {
     pub shape_penalty: i16,
     pub floating_tile_value: i16,
     pub discarded_dora_count: u8,
-    pub discarded_value_honor_count: u8,
+    pub discarded_value_honor: ValueHonorKind,
     pub discards_red_five: bool,
     pub discards_isolated_tile: bool,
     pub standard_iishanten_shape_after_discard: IishantenShape,
@@ -115,7 +136,7 @@ impl DiscardEvaluationView<'_> {
         Self {
             shape_penalty: decoration.shape_penalty,
             discarded_dora_count: decoration.discarded_dora_count,
-            discarded_value_honor_count: decoration.discarded_value_honor_count,
+            discarded_value_honor: decoration.discarded_value_honor,
             discards_red_five: decoration.discards_red_five,
             ..self
         }
@@ -138,7 +159,7 @@ impl DiscardEvaluationView<'_> {
             shape_penalty: self.shape_penalty,
             floating_tile_value: self.floating_tile_value,
             discarded_dora_count: self.discarded_dora_count,
-            discarded_value_honor_count: self.discarded_value_honor_count,
+            discarded_value_honor: self.discarded_value_honor,
             discards_red_five: self.discards_red_five,
             discards_isolated_tile: self.discards_isolated_tile,
             standard_iishanten_shape_after_discard: self.standard_iishanten_shape_after_discard,
@@ -960,10 +981,11 @@ pub(crate) fn compare_discard_from_acceptance(
         });
     }
 
-    if candidate.discarded_value_honor_count != current_best.discarded_value_honor_count {
+    let candidate_honor = value_honor_comparison_key(candidate);
+    let best_honor = value_honor_comparison_key(current_best);
+    if candidate_honor != best_honor {
         return Some(DiscardComparison {
-            candidate_is_better: candidate.discarded_value_honor_count
-                < current_best.discarded_value_honor_count,
+            candidate_is_better: candidate_honor < best_honor,
             reason: DiscardComparisonReason::ValueHonor,
         });
     }
@@ -972,6 +994,21 @@ pub(crate) fn compare_discard_from_acceptance(
         candidate_is_better: !candidate.discards_red_five && current_best.discards_red_five,
         reason: DiscardComparisonReason::RedFive,
     })
+}
+
+// 既存の役牌数を優先し、先行軸で揃った多向聴の非ドラ孤立字牌同士だけ役牌の種類を比較する。
+// それ以外は従来の役牌数で決まり、牌種の順位で一向聴やテンパイの選択を変えない。
+fn value_honor_comparison_key(
+    evaluation: &DiscardEvaluationView<'_>,
+) -> (u8, Option<ValueHonorKind>) {
+    let kind = evaluation.discarded_value_honor;
+    (
+        kind.count(),
+        (evaluation.min_shanten_after_discard() >= 2
+            && isolated_tile_priority_eligible(evaluation)
+            && evaluation.discard.is_honor())
+        .then_some(kind),
+    )
 }
 
 // 候補単独で「孤立牌の優先対象」かどうかを判定する。手牌構造上の孤立牌
@@ -1463,17 +1500,28 @@ pub fn diagnose_discard_evaluations_with_fixed_melds_and_tenpai_wait(
     )
 }
 
-fn value_honor_count(
+fn value_honor_kind(
     tile: TileType,
     round_wind: Option<TileType>,
     seat_wind: Option<TileType>,
-) -> u8 {
-    let mut count = u8::from(tile.is_dragon());
-    if tile.is_wind() {
-        count += u8::from(round_wind == Some(tile));
-        count += u8::from(seat_wind == Some(tile));
+) -> ValueHonorKind {
+    if tile.is_dragon() {
+        return ValueHonorKind::Single;
     }
-    count
+    if !tile.is_wind() {
+        return ValueHonorKind::None;
+    }
+    match (round_wind, seat_wind) {
+        (Some(round), Some(seat)) => match (round == tile, seat == tile) {
+            (true, true) => ValueHonorKind::DoubleWind,
+            (true, false) => ValueHonorKind::RoundWind,
+            (false, true) => ValueHonorKind::SeatWind,
+            (false, false) => ValueHonorKind::None,
+        },
+        // 不足している風を推測せず、従来の役牌数による比較を維持する。
+        _ if round_wind == Some(tile) || seat_wind == Some(tile) => ValueHonorKind::Single,
+        _ => ValueHonorKind::None,
+    }
 }
 
 // 打牌候補ごとの受け入れ計算で使う seen 牌の扱い。
@@ -1593,7 +1641,7 @@ pub(crate) fn evaluate_discards_with_seen(
             ),
             floating_tile_value: floating.value,
             discarded_dora_count: 0,
-            discarded_value_honor_count: 0,
+            discarded_value_honor: ValueHonorKind::None,
             discards_red_five: false,
             discards_isolated_tile: floating.is_isolated,
             standard_iishanten_shape_after_discard,
@@ -1864,7 +1912,7 @@ pub(crate) struct DecorationContext<'a> {
 pub(crate) struct DiscardDecoration {
     pub shape_penalty: i16,
     pub discarded_dora_count: u8,
-    pub discarded_value_honor_count: u8,
+    pub discarded_value_honor: ValueHonorKind,
     pub discards_red_five: bool,
 }
 
@@ -1890,7 +1938,7 @@ pub(crate) fn discard_decoration(
         // 通常ドラは牌種だけで決まるため、物理牌が分からなくても必ず反映する。
         discarded_dora_count: count_indicated_dora(evaluation.discard, context.dora_indicators)
             + u8::from(discards_red_five),
-        discarded_value_honor_count: value_honor_count(
+        discarded_value_honor: value_honor_kind(
             evaluation.discard,
             context.round_wind,
             context.seat_wind,
@@ -1949,7 +1997,7 @@ pub(crate) fn decorate_evaluations(
         let decoration = discard_decoration(&evaluation.view(), counts, context);
         evaluation.shape_penalty = decoration.shape_penalty;
         evaluation.discarded_dora_count = decoration.discarded_dora_count;
-        evaluation.discarded_value_honor_count = decoration.discarded_value_honor_count;
+        evaluation.discarded_value_honor = decoration.discarded_value_honor;
         evaluation.discards_red_five = decoration.discards_red_five;
     }
 }
@@ -2972,6 +3020,15 @@ mod tests {
         evaluation_with_value_honor(min, remaining, type_count, dora, 0, red)
     }
 
+    fn test_value_honor(count: u8) -> ValueHonorKind {
+        match count {
+            0 => ValueHonorKind::None,
+            1 => ValueHonorKind::Single,
+            2 => ValueHonorKind::DoubleWind,
+            _ => unreachable!("invalid value honor count in test"),
+        }
+    }
+
     fn evaluation_with_value_honor(
         min: i8,
         remaining: u8,
@@ -3011,7 +3068,7 @@ mod tests {
             shape_penalty,
             floating_tile_value: 0,
             discarded_dora_count: dora,
-            discarded_value_honor_count: value_honor,
+            discarded_value_honor: test_value_honor(value_honor),
             discards_red_five: red,
             discards_isolated_tile: false,
             standard_iishanten_shape_after_discard: IishantenShape::Unknown,
@@ -3111,33 +3168,51 @@ mod tests {
     }
 
     #[test]
-    fn value_honor_count_for_dragons() {
-        assert_eq!(value_honor_count(tile("P"), None, None), 1);
-        assert_eq!(value_honor_count(tile("F"), None, None), 1);
-        assert_eq!(value_honor_count(tile("C"), None, None), 1);
-    }
-
-    #[test]
-    fn value_honor_count_for_round_and_seat_winds() {
-        assert_eq!(value_honor_count(tile("E"), Some(tile("E")), None), 1);
-        assert_eq!(value_honor_count(tile("E"), None, Some(tile("E"))), 1);
+    fn value_honor_kind_distinguishes_round_and_seat_winds() {
+        use ValueHonorKind::*;
+        for (name, expected) in [
+            ("E", RoundWind),
+            ("S", SeatWind),
+            ("W", None),
+            ("N", None),
+            ("P", Single),
+            ("F", Single),
+            ("C", Single),
+            ("1m", None),
+        ] {
+            assert_eq!(
+                value_honor_kind(tile(name), Some(tile("E")), Some(tile("S"))),
+                expected
+            );
+        }
         assert_eq!(
-            value_honor_count(tile("E"), Some(tile("E")), Some(tile("E"))),
-            2
-        );
-    }
-
-    #[test]
-    fn value_honor_count_for_guest_and_number_tiles() {
-        assert_eq!(
-            value_honor_count(tile("W"), Some(tile("E")), Some(tile("S"))),
-            0
+            value_honor_kind(tile("E"), Some(tile("E")), Some(tile("E"))),
+            DoubleWind
         );
         assert_eq!(
-            value_honor_count(tile("1m"), Some(tile("E")), Some(tile("S"))),
-            0
+            value_honor_kind(tile("E"), Some(tile("S")), Some(tile("E"))),
+            SeatWind
         );
-        assert_eq!(value_honor_count(tile("E"), None, None), 0);
+        assert_eq!(
+            value_honor_kind(tile("E"), Some(tile("E")), Option::None),
+            Single
+        );
+        assert_eq!(
+            value_honor_kind(tile("E"), Option::None, Some(tile("E"))),
+            Single
+        );
+        assert_eq!(
+            value_honor_kind(tile("E"), Option::None, Option::None),
+            None
+        );
+        assert_eq!(
+            value_honor_kind(tile("P"), Option::None, Option::None),
+            Single
+        );
+        assert_eq!(
+            [None, RoundWind, Single, SeatWind, DoubleWind].map(ValueHonorKind::count),
+            [0, 1, 1, 1, 2]
+        );
     }
 
     #[test]
@@ -3190,12 +3265,12 @@ mod tests {
             .iter()
             .find(|evaluation| evaluation.discard == tile("C"))
             .unwrap();
-        assert_eq!(dragon.discarded_value_honor_count, 1);
+        assert_eq!(dragon.discarded_value_honor.count(), 1);
         let number = evaluations
             .iter()
             .find(|evaluation| evaluation.discard == tile("1m"))
             .unwrap();
-        assert_eq!(number.discarded_value_honor_count, 0);
+        assert_eq!(number.discarded_value_honor.count(), 0);
     }
 
     #[test]
@@ -3207,12 +3282,12 @@ mod tests {
             .iter()
             .find(|evaluation| evaluation.discard == tile("C"))
             .unwrap();
-        assert_eq!(dragon.discarded_value_honor_count, 1);
+        assert_eq!(dragon.discarded_value_honor.count(), 1);
         let wind = evaluations
             .iter()
             .find(|evaluation| evaluation.discard == tile("E"))
             .unwrap();
-        assert_eq!(wind.discarded_value_honor_count, 0);
+        assert_eq!(wind.discarded_value_honor.count(), 0);
     }
 
     #[test]
@@ -3247,7 +3322,7 @@ mod tests {
         let selected =
             select_best_discard_from_tiles_with_context(&tiles, &[], None, None).unwrap();
         assert_eq!(selected.discard, tile("N"));
-        assert_eq!(selected.discarded_value_honor_count, 0);
+        assert_eq!(selected.discarded_value_honor.count(), 0);
         assert_eq!(selected.min_shanten_after_discard(), 0);
     }
 
@@ -3263,7 +3338,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(selected.discard, tile("C"));
-        assert_eq!(selected.discarded_value_honor_count, 1);
+        assert_eq!(selected.discarded_value_honor.count(), 1);
     }
 
     #[test]
@@ -3280,7 +3355,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(selected.discard, tile("C"));
-        assert_eq!(selected.discarded_value_honor_count, 1);
+        assert_eq!(selected.discarded_value_honor.count(), 1);
     }
 
     #[test]
@@ -4846,7 +4921,10 @@ mod tests {
             assert_eq!(a.acceptance_after_discard, b.acceptance_after_discard);
             assert_eq!(a.floating_tile_value, b.floating_tile_value);
             assert_eq!(a.discarded_dora_count, b.discarded_dora_count);
-            assert_eq!(a.discarded_value_honor_count, b.discarded_value_honor_count);
+            assert_eq!(
+                a.discarded_value_honor.count(),
+                b.discarded_value_honor.count()
+            );
             assert_eq!(a.discards_red_five, b.discards_red_five);
         }
         let dragon_free = free
@@ -6048,7 +6126,7 @@ mod tests {
     fn isolated_value_honor_is_eligible_like_normal_isolated() {
         // 非ドラの孤立役牌は孤立牌優先対象になり、非孤立候補に対して IsolatedTile 軸で先に切られる。
         let mut isolated_honor = isolated_evaluation(3, 10, 1, true);
-        isolated_honor.discarded_value_honor_count = 1;
+        isolated_honor.discarded_value_honor = ValueHonorKind::Single;
         let taatsu = isolated_evaluation(3, 40, 5, false);
         let comparison =
             compare_isolated_tile_discard(&isolated_honor.view(), &taatsu.view()).unwrap();
@@ -6146,7 +6224,7 @@ mod tests {
         let mut evaluation = evaluation(3, remaining, 2, dora, red);
         evaluation.discard = TileType::new(discard_index).unwrap();
         evaluation.discards_isolated_tile = isolated;
-        evaluation.discarded_value_honor_count = value_honor;
+        evaluation.discarded_value_honor = test_value_honor(value_honor);
         evaluation
     }
 
@@ -6361,8 +6439,74 @@ mod tests {
         let mut evaluation = evaluation(min, remaining, 2, dora, red);
         evaluation.discard = TileType::new(discard_index).unwrap();
         evaluation.discards_isolated_tile = isolated;
-        evaluation.discarded_value_honor_count = value_honor;
+        evaluation.discarded_value_honor = test_value_honor(value_honor);
         evaluation
+    }
+
+    #[test]
+    fn isolated_value_honor_order_follows_round_and_seat() {
+        // 同じ形・受け入れで比べられる孤立字牌を、実際の通常評価から作る。
+        let tiles = ids_of(&[
+            "3m", "4m", "5m", "3p", "4p", "6p", "7p", "2s", "2s", "5s", "E", "S", "W", "C",
+        ]);
+        for (round, seat, expected) in [
+            ("E", "S", ["W", "E", "C", "S"]),
+            ("E", "E", ["W", "S", "C", "E"]),
+            ("S", "E", ["W", "S", "C", "E"]),
+        ] {
+            let evaluations = evaluate_discards_from_tiles_with_context(
+                &tiles,
+                &[],
+                Some(tile(round)),
+                Some(tile(seat)),
+            );
+            for (i, earlier) in expected.iter().enumerate() {
+                let earlier = discard_evaluation(&evaluations, tile(earlier));
+                assert!(earlier.min_shanten_after_discard() >= 2);
+                assert!(earlier.discards_isolated_tile);
+                for later in &expected[i + 1..] {
+                    let later = discard_evaluation(&evaluations, tile(later));
+                    // 東場親の W・S はともに客風で、従来の完全同順位を保つ。
+                    let comparison = compare_discard_evaluations(earlier, later);
+                    if earlier.discarded_value_honor == later.discarded_value_honor {
+                        assert_eq!(comparison.reason, DiscardComparisonReason::StableOrder);
+                    } else {
+                        assert!(comparison.candidate_is_better);
+                        assert_eq!(comparison.reason, DiscardComparisonReason::ValueHonor);
+                        let reverse = compare_discard_evaluations(later, earlier);
+                        assert!(!reverse.candidate_is_better);
+                        assert_eq!(reverse.reason, DiscardComparisonReason::ValueHonor);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_value_honor_order_only_breaks_existing_ties() {
+        let candidate = |index, kind, shanten, remaining, isolated, dora| {
+            let mut evaluation =
+                isolated_axis_candidate(index, shanten, remaining, isolated, dora, 1, false);
+            evaluation.discarded_value_honor = kind;
+            evaluation
+        };
+        use ValueHonorKind::{RoundWind, SeatWind};
+        let round = candidate(27, RoundWind, 2, 10, true, 0);
+        let seat = candidate(28, SeatWind, 2, 11, true, 0);
+        let better_acceptance = compare_discard_evaluations(&seat, &round);
+        assert!(better_acceptance.candidate_is_better);
+        assert_eq!(
+            better_acceptance.reason,
+            DiscardComparisonReason::AcceptanceRemaining
+        );
+        for (shanten, isolated, dora) in [(0, true, 0), (1, true, 0), (2, false, 0), (2, true, 1)] {
+            let round = candidate(27, RoundWind, shanten, 10, isolated, dora);
+            let seat = candidate(28, SeatWind, shanten, 10, isolated, dora);
+            assert_eq!(
+                compare_discard_evaluations(&round, &seat).reason,
+                DiscardComparisonReason::StableOrder
+            );
+        }
     }
 
     #[test]
@@ -6507,7 +6651,7 @@ mod tests {
         let number = discard_evaluation(&evaluations, tile("8s"));
         assert!(wind.discards_isolated_tile);
         assert!(number.discards_isolated_tile);
-        assert_eq!(wind.discarded_value_honor_count, 0);
+        assert_eq!(wind.discarded_value_honor.count(), 0);
         assert_eq!(wind.discarded_dora_count, 0);
         // どちらを切っても同じ2向聴。
         assert_eq!(wind.min_shanten_after_discard(), 2);
@@ -6551,7 +6695,7 @@ mod tests {
         let number = discard_evaluation(&evaluations, tile("8s"));
         assert!(dragon.discards_isolated_tile);
         assert!(number.discards_isolated_tile);
-        assert!(dragon.discarded_value_honor_count > 0);
+        assert!(dragon.discarded_value_honor.count() > 0);
         assert_eq!(dragon.discarded_dora_count, 0);
         // どちらを切っても同じ2向聴。
         assert_eq!(dragon.min_shanten_after_discard(), 2);
