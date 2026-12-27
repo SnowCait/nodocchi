@@ -1,6 +1,7 @@
 use bot_analysis::Scenario;
-use bot_core::{DoubleRiichiFacts, RiichiSituationFacts};
-use riichilab_client::{CaptureRecord, CapturedRequestAction, ValidationState};
+use riichilab_client::{
+    CaptureRecord, CapturedRequestAction, MjaiAction, MjaiPossibleAction, ValidationState,
+};
 
 use crate::error::ScenarioError;
 
@@ -16,9 +17,7 @@ pub struct CapturedScenario {
 #[derive(Debug, Clone, PartialEq)]
 struct ReplayRequest {
     request_action: CapturedRequestAction,
-    reaction_source_player: Option<u8>,
-    double_riichi: DoubleRiichiFacts,
-    riichi_situation: RiichiSituationFacts,
+    state: ValidationState,
 }
 
 impl CapturedScenario {
@@ -88,13 +87,12 @@ fn read_capture_file(path: &str) -> Result<String, ScenarioError> {
 }
 
 // session capture を順に読み、server event は live client と同じ ValidationState へ反映する。
-// replay 対象は server の request_action だけだが、その時点の reaction source と、event 履歴から
-// しか分からないダブル立直の状態も一緒に保持する。
-// client record と未知・不完全な server event から source を推測しない。envelope 自体が壊れて
-// いる行は従来どおり error。
+// request_action 時点の state を保存し、その後の client action は次の request に反映する。
+// 未知の server event から reaction source を推測しない。envelope 自体が壊れている行は error。
 fn parse_records(path: &str, text: &str) -> Result<Vec<ReplayRequest>, ScenarioError> {
     let mut records = Vec::new();
     let mut state = ValidationState::new();
+    let mut pending_hora_request = None;
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -105,18 +103,33 @@ fn parse_records(path: &str, text: &str) -> Result<Vec<ReplayRequest>, ScenarioE
             source,
         };
         let record = CaptureRecord::from_json_line(line).map_err(capture_error)?;
+        if record.server_event().is_some() && pending_hora_request.take().is_some() {
+            state.on_unobserved_hora_response();
+        }
         if let Some(request_action) = record.request_action().map_err(capture_error)? {
+            if request_action
+                .possible_actions
+                .iter()
+                .any(|action| matches!(action, MjaiPossibleAction::Hora))
+            {
+                pending_hora_request = Some(request_action.request_id);
+            }
             records.push(ReplayRequest {
                 request_action,
-                reaction_source_player: state.reaction_source_player(),
-                double_riichi: state.own_double_riichi_facts(),
-                riichi_situation: state.riichi_situation_facts(),
+                state: state.clone(),
             });
         } else if record.server_event().is_some() {
             match record.mjai_event().map_err(capture_error)? {
                 Some(event) => state.on_event(&event),
                 None => state.invalidate_reaction_source_player(),
             }
+        } else if let (Some(request_id), Some(action)) =
+            (pending_hora_request, record.client_action())
+            && action.get("request_id").and_then(serde_json::Value::as_u64) == Some(request_id)
+            && let Ok(action) = serde_json::from_value::<MjaiAction>(action.clone())
+        {
+            state.on_action_response(true, matches!(action, MjaiAction::Hora { .. }));
+            pending_hora_request = None;
         }
     }
     Ok(records)
@@ -151,16 +164,15 @@ fn select_record(
 
 fn captured_scenario(path: &str, record: ReplayRequest) -> Result<CapturedScenario, ScenarioError> {
     let request_action = record.request_action;
-    let context = request_action
-        .game_context()
-        .map_err(|error| ScenarioError::CaptureObservation {
-            path: path.to_string(),
-            request_id: request_action.request_id,
-            message: error.to_string(),
-        })?
-        .with_reaction_source_player(record.reaction_source_player)
-        .with_double_riichi_facts(record.double_riichi)
-        .with_riichi_situation_facts(record.riichi_situation);
+    let context =
+        request_action
+            .game_context()
+            .map_err(|error| ScenarioError::CaptureObservation {
+                path: path.to_string(),
+                request_id: request_action.request_id,
+                message: error.to_string(),
+            })?;
+    let context = record.state.context_with_history(context);
 
     Ok(CapturedScenario {
         path: path.to_string(),
@@ -187,10 +199,11 @@ mod tests {
     use riichilab_client::capture::{self, CaptureDirection};
     use riichilab_client::observation::{
         fixture_base64, fixture_base64_with_discards, fixture_base64_with_melds,
-        fixture_base64_with_table_state_facts, fixture_meld, game_context_from_decoded_observation,
+        fixture_base64_with_table_state_facts, fixture_base64_with_winds_and_discards,
+        fixture_meld, game_context_from_decoded_observation,
     };
     use riichilab_client::{
-        CaptureRecordError, MjaiPossibleAction, ObservationPayload, build_response_for_request,
+        CaptureRecordError, ObservationPayload, build_response_for_request,
         checked_legal_action_to_mjai_action, possible_actions_to_legal_actions,
     };
     use tempfile::TempDir;
@@ -421,6 +434,232 @@ mod tests {
             captured.scenario.context,
             game_context_from_decoded_observation(&decoded)
         );
+        assert_eq!(
+            captured.scenario.context.history_furiten(),
+            bot_logic::HistoryFuritenFacts::default()
+        );
+    }
+
+    #[test]
+    fn replay_restores_observed_passed_tiles() {
+        let observation = fixture_base64_with_winds_and_discards(
+            0,
+            None,
+            CAPTURED_HAND.to_vec(),
+            vec![],
+            [vec![], vec![40], vec![84], vec![13]],
+            [false, true, false, false],
+            0,
+            1,
+        );
+        let request = server_line(&format!(
+            r#"{{"type":"request_action","request_id":422,"possible_actions":[{{"type":"chi","pai":"4m","consumed":["2m","3m"]}},{{"type":"chi","pai":"4m","consumed":["3m","5m"]}},{{"type":"chi","pai":"4m","consumed":["5m","6m"]}},{{"type":"none"}}],"observation":"{observation}"}}"#
+        ));
+        let captured = replay_capture(
+            &[
+                server_line(r#"{"type":"start_game","id":0}"#),
+                server_line(r#"{"type":"start_kyoku","bakaze":"E","kyoku":2,"honba":0,"oya":1}"#),
+                server_line(r#"{"type":"reach","actor":1}"#),
+                server_line(r#"{"type":"dahai","actor":1,"pai":"2p"}"#),
+                server_line(r#"{"type":"tsumo","actor":2,"pai":"?"}"#),
+                server_line(r#"{"type":"dahai","actor":2,"pai":"4s","tsumogiri":true}"#),
+                server_line(r#"{"type":"tsumo","actor":3,"pai":"?"}"#),
+                server_line(r#"{"type":"dahai","actor":3,"pai":"4m","tsumogiri":true}"#),
+                request,
+            ],
+            None,
+        )
+        .unwrap();
+
+        let context = &captured.scenario.context;
+        let four_sou = TileType::from_mjai_type_str("4s").unwrap();
+        let four_man = TileType::from_mjai_type_str("4m").unwrap();
+        assert!(context.is_post_reach_passed(four_sou, 1));
+        assert!(context.is_temporary_passed(four_sou, 0));
+        assert!(context.is_same_hand_passed(four_sou, 0));
+        assert!(!context.is_temporary_passed(four_man, 0));
+        assert!(!context.is_same_hand_passed(four_man, 0));
+        assert_eq!(context.reaction_source_player(), Some(3));
+    }
+
+    #[test]
+    fn replay_uses_known_non_furiten_for_a_tenpai_chi() {
+        // local-play seed 42 / request 255 の手牌。親の第一打を使った小さな回帰局面。
+        let observation = fixture_base64_with_winds_and_discards(
+            0,
+            None,
+            vec![5, 10, 14, 16, 43, 46, 49, 55, 84, 87, 91, 93, 96],
+            vec![20],
+            [vec![], vec![], vec![], vec![13]],
+            [false; 4],
+            0,
+            3,
+        );
+        let lines = [
+            server_line(r#"{"type":"start_game","id":0}"#),
+            server_line(r#"{"type":"start_kyoku","bakaze":"E","kyoku":1,"honba":0,"oya":3}"#),
+            server_line(r#"{"type":"tsumo","actor":3,"pai":"?"}"#),
+            server_line(r#"{"type":"dahai","actor":3,"pai":"4m","tsumogiri":false}"#),
+            server_line(&format!(
+                r#"{{"type":"request_action","request_id":255,"possible_actions":[{{"type":"chi","pai":"4m","consumed":["2m","3m"]}},{{"type":"chi","pai":"4m","consumed":["3m","5mr"]}},{{"type":"none"}}],"observation":"{observation}"}}"#
+            )),
+        ];
+        let captured = replay_capture(&lines, None).unwrap();
+        let diagnostic =
+            NodocchiAgent::diagnose(&captured.scenario.context, &captured.scenario.legal_actions);
+        assert_eq!(
+            diagnostic.selected_action,
+            LegalAction::Chi {
+                tile: TileId::new(12).unwrap(),
+                consumed: vec![TileId::new(4).unwrap(), TileId::new(8).unwrap()],
+            }
+        );
+        assert_eq!(
+            diagnostic.call.unwrap().reason,
+            CallDecisionReason::EligibleTenpai
+        );
+
+        // 同じ observation でも局開始が無ければ非フリテンと断定しない。
+        let captured = replay_capture(&lines[2..], None).unwrap();
+        let diagnostic =
+            NodocchiAgent::diagnose(&captured.scenario.context, &captured.scenario.legal_actions);
+        assert_eq!(diagnostic.selected_action, LegalAction::None);
+        assert_eq!(
+            diagnostic.call.unwrap().reason,
+            CallDecisionReason::CannotRon
+        );
+    }
+
+    fn hora_request_line(request_id: u64, reached: bool) -> String {
+        // 4p / 7p 待ち。相手の4pに対するロン機会。
+        let observation = fixture_base64_with_winds_and_discards(
+            0,
+            None,
+            MENZEN_TENPAI_HAND.to_vec(),
+            vec![],
+            [
+                if reached { vec![116] } else { vec![] },
+                vec![],
+                vec![],
+                vec![48],
+            ],
+            [reached, false, false, false],
+            0,
+            0,
+        );
+        server_line(&format!(
+            r#"{{"type":"request_action","request_id":{request_id},"possible_actions":[{{"type":"hora"}},{{"type":"none"}}],"observation":"{observation}"}}"#
+        ))
+    }
+
+    fn tenpai_draw_request_line(
+        request_id: u64,
+        reached: bool,
+        drawn_tile: u8,
+        pai: &str,
+        own_discard: Option<u8>,
+    ) -> String {
+        let mut hand = MENZEN_TENPAI_HAND.to_vec();
+        hand.push(drawn_tile);
+        let mut own_discards = if reached { vec![116] } else { vec![] };
+        own_discards.extend(own_discard);
+        let observation = fixture_base64_with_winds_and_discards(
+            0,
+            Some(drawn_tile),
+            hand,
+            vec![],
+            [own_discards, vec![], vec![], vec![48]],
+            [reached, false, false, false],
+            0,
+            0,
+        );
+        let mut actions = vec![serde_json::json!({"type":"dahai", "pai":pai, "tsumogiri":true})];
+        if !reached {
+            actions.extend(
+                MENZEN_TENPAI_DAHAI
+                    .iter()
+                    .filter(|tile| **tile != "W")
+                    .map(|tile| serde_json::json!({"type":"dahai", "pai":tile, "tsumogiri":false})),
+            );
+        }
+        server_line(
+            &serde_json::json!({"type":"request_action", "request_id":request_id,
+            "possible_actions":actions, "observation":observation})
+            .to_string(),
+        )
+    }
+
+    #[test]
+    fn replay_restores_missed_ron_only_after_the_matching_response() {
+        for reached in [false, true] {
+            let mut lines = vec![
+                server_line(r#"{"type":"start_game","id":0}"#),
+                server_line(START_KYOKU),
+            ];
+            if reached {
+                lines.extend([
+                    server_line(r#"{"type":"reach","actor":0}"#),
+                    server_line(r#"{"type":"dahai","actor":0,"pai":"W"}"#),
+                ]);
+            }
+            lines.extend([
+                server_line(r#"{"type":"dahai","actor":3,"pai":"4p"}"#),
+                hora_request_line(10, reached),
+                client_line(r#"{"type":"none","request_id":10}"#),
+                server_line(r#"{"type":"tsumo","actor":0,"pai":"6m"}"#),
+                tenpai_draw_request_line(11, reached, 20, "6m", None),
+                client_line(
+                    r#"{"type":"dahai","actor":0,"pai":"6m","tsumogiri":true,"request_id":11}"#,
+                ),
+                server_line(r#"{"type":"dahai","actor":0,"pai":"6m","tsumogiri":true}"#),
+                server_line(r#"{"type":"tsumo","actor":0,"pai":"7m"}"#),
+                tenpai_draw_request_line(12, reached, 24, "7m", Some(20)),
+            ]);
+
+            let before = replay_capture(&lines, Some(10)).unwrap();
+            assert_eq!(
+                before.scenario.context.history_furiten(),
+                bot_logic::HistoryFuritenFacts {
+                    same_turn: Some(false),
+                    riichi_missed_win: Some(false),
+                }
+            );
+            let after = replay_capture(&lines, Some(11)).unwrap();
+            assert_eq!(
+                after.scenario.context.history_furiten(),
+                bot_logic::HistoryFuritenFacts {
+                    same_turn: Some(true),
+                    riichi_missed_win: Some(reached),
+                }
+            );
+            let cleared = replay_capture(&lines, Some(12)).unwrap();
+            assert_eq!(
+                cleared.scenario.context.history_furiten(),
+                bot_logic::HistoryFuritenFacts {
+                    same_turn: Some(false),
+                    riichi_missed_win: Some(reached),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn replay_does_not_assume_a_missing_hora_response_was_not_a_pass() {
+        let captured = replay_capture(
+            &[
+                server_line(r#"{"type":"start_game","id":0}"#),
+                server_line(START_KYOKU),
+                server_line(r#"{"type":"reach","actor":0}"#),
+                server_line(r#"{"type":"dahai","actor":0,"pai":"W"}"#),
+                server_line(r#"{"type":"dahai","actor":3,"pai":"4p"}"#),
+                hora_request_line(10, true),
+                client_line(r#"{"type":"none","request_id":9}"#),
+                server_line(r#"{"type":"tsumo","actor":0,"pai":"6m"}"#),
+                tenpai_draw_request_line(11, true, 20, "6m", None),
+            ],
+            Some(11),
+        )
+        .unwrap();
         assert_eq!(
             captured.scenario.context.history_furiten(),
             bot_logic::HistoryFuritenFacts::default()

@@ -690,7 +690,7 @@ OpenHand defense
   category: SameHandPassed
 ```
 
-`same hand passed` の履歴を持つ入力では、`Scenario` section にも `same hand passed[n]` が牌種で出ます。現在この履歴を供給するのは RiichiLab live client だけで、JSON scenario と capture replay には入力 field が無いため unknown です。unknown の局面ではこれらの行が出ず、`category` も `SameHandPassed` になりません。
+`same hand passed` の履歴を持つ入力では、`Scenario` section にも `same hand passed[n]` が牌種で出ます。RiichiLab live client と局の開始からの capture replay がこの履歴を供給します。JSON scenario や単一 request では unknown です。unknown の局面ではこれらの行が出ず、`category` も `SameHandPassed` になりません。
 
 target 選択と `post_reach_passed` / `temporary_passed` / `same_hand_passed` の違いは [OpenHand Defense](ai/defense.md#openhand-defense) と [passed tile の区別](ai/defense.md#passed-tile-の区別) を参照してください。
 

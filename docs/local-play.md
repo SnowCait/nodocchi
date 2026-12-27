@@ -36,4 +36,4 @@ cargo run --release -p bot-scenario -- --riichilab-capture logs/local-mixed/42-s
 
 request ID は capture 内の `request_action` に記録されます。全席で一意の番号を付けるため、席によって欠番があります。
 
-既存の capture replay は live client のすべての履歴情報を復元するわけではないため、再計算結果が実行時の判断と一致しない場合は判断ログも参照してください。
+capture replay は局の開始からのイベントと応答をもとに実行時の履歴を復元します。異なる revision で再生する場合や履歴が欠落している場合は実行時の判断と一致するとは限らないため、判断ログも参照してください。
