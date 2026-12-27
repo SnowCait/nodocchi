@@ -757,6 +757,18 @@ mod tests {
                 diagnostic.open_hand_defense_category(),
                 Some(OpenHandDefenseCategory::SafeAgainstAllTargets)
             );
+            let chosen = diagnostic
+                .open_hand_defense
+                .candidates
+                .iter()
+                .find(|candidate| candidate.selected)
+                .unwrap();
+            assert_eq!(
+                chosen.category,
+                diagnostic.open_hand_defense.selected_category(),
+                "{name}"
+            );
+            assert!(chosen.player_ron_risk_evidence.is_some(), "{name}");
             assert_eq!(
                 diagnostic.push_pull_decision.unwrap().mode,
                 PushPullMode::Fold

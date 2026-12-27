@@ -744,7 +744,8 @@ pub struct OpenHandDefenseCandidateDiagnostic {
     /// `suji_safety_rank` をそのまま最小値へ潰した値とは一致しないことがある。
     pub suji_safety_rank: Option<SujiSafetyRank>,
     pub suited_safety_rank: Option<SuitedSafetyRank>,
-    /// exact comparison 時は `ExactRonRisk`、fallback 時は [`open_hand_defense_category`] の大分類。
+    /// 選択候補では実際の選択 category。その他の候補では exact evidence があれば
+    /// `ExactRonRisk`、なければ [`open_hand_defense_category`] の大分類。
     pub category: Option<OpenHandDefenseCategory>,
 }
 
@@ -951,7 +952,7 @@ impl OpenHandDefenseDiagnostic {
         selected: Option<(&LegalAction, OpenHandDefenseCategory)>,
         ron_risk_vectors: Option<&[DahaiRonRiskVector<'_>]>,
     ) -> Self {
-        let candidates = if targets.is_empty() {
+        let mut candidates = if targets.is_empty() {
             Vec::new()
         } else {
             OpenHandDefenseCandidateDiagnostic::for_legal_actions_with_ron_risk_vectors(
@@ -962,6 +963,13 @@ impl OpenHandDefenseDiagnostic {
                 ron_risk_vectors,
             )
         };
+        // exact evidence を収集したことと、それを選択根拠にしたことは別。
+        // 選択候補は production が返した category をそのまま表示する。
+        if let Some((_, category)) = selected {
+            for candidate in candidates.iter_mut().filter(|candidate| candidate.selected) {
+                candidate.category = Some(category);
+            }
+        }
         Self {
             targets,
             selected: selected.map(|(action, category)| OpenHandDefenseSelectionDiagnostic {
@@ -2910,6 +2918,23 @@ mod tests {
             .as_deref()
             .expect("診断用に exact evidence を収集する");
         assert_eq!(vectors.len(), legal_actions.len());
+        let diagnostic = OpenHandDefenseDiagnostic::from_evaluation(
+            &context,
+            &legal_actions,
+            &assessments(&context),
+            &evaluation,
+        );
+        let chosen = diagnostic
+            .candidates
+            .iter()
+            .find(|candidate| candidate.selected)
+            .unwrap();
+        assert_eq!(
+            chosen.category,
+            Some(OpenHandDefenseCategory::SafeAgainstAllTargets)
+        );
+        assert!(chosen.player_ron_risk_evidence.is_some());
+        assert_eq!(chosen.category, diagnostic.selected_category());
     }
 
     #[test]
@@ -2933,6 +2958,23 @@ mod tests {
         let evaluation = evaluation_with_candidate_evidence(&context, &legal_actions);
         assert_eq!(evaluation.selected, production.selected);
         assert!(evaluation.ron_risk_vectors.is_some());
+        let diagnostic = OpenHandDefenseDiagnostic::from_evaluation(
+            &context,
+            &legal_actions,
+            &assessments(&context),
+            &evaluation,
+        );
+        let chosen = diagnostic
+            .candidates
+            .iter()
+            .find(|candidate| candidate.selected)
+            .unwrap();
+        assert_eq!(
+            chosen.category,
+            Some(OpenHandDefenseCategory::SameHandPassed)
+        );
+        assert!(chosen.player_ron_risk_evidence.is_some());
+        assert_eq!(chosen.category, diagnostic.selected_category());
     }
 
     #[test]
