@@ -194,11 +194,13 @@ ExpectedSelfTsumoValue はテンパイの残枚数加重合計とは別の数値
 
 二向聴以上ではこの値を使いません。
 
-### 単独リーチの一向聴の exact `R/T` 観測
+### 単独リーチの一向聴の exact `R/T` 観測と safety tie-break
 
-リーチ者1人の Riichi threat (Combined threat ではない) で通常打牌後がちょうど一向聴の局面では、将来の policy 検討のため、打牌後も一向聴を維持する候補の exact ron-risk (`R/T`) を production 経路で計算し `PushPullInputs::iishanten_reach_ron_risk` に保持します。選択打牌の `R` / `T`、一向聴候補中の最小 `R/T`、選択打牌の risk 順位などの compact summary で、詳細は [防御](defense.md#単独リーチ--1向聴の-exact-rt-観測-pushpull-用policy-未接続) を参照してください。
+リーチ者1人の Riichi threat (Combined threat ではない) で通常打牌後がちょうど一向聴の局面では、打牌後も一向聴を維持する候補の exact ron-risk (`R/T`) を production 経路で計算し `PushPullInputs::iishanten_reach_ron_risk` に保持します。選択打牌の `R` / `T`、一向聴候補中の最小 `R/T`、選択打牌の risk 順位などの compact summary で、詳細は [防御](defense.md#単独リーチ--1向聴の-exact-rt-観測と-safety-tie-break) を参照してください。
 
-**現時点では `decide_push_pull()` はこの値を読みません。** Push/Fold は上の ExpectedSelfTsumoValue threshold と既存 hard-safe fact で決まり、`R/T` は実放銃確率ではない観測値として debug log に出すだけです。複数リーチ・Combined threat・actionable OpenHandThreat 単独・テンパイ・二向聴以上では計算しません。
+Push/Fold の閾値・reason は変えません。Push で Reach / Kan を採用しない場合、通常打牌と既存の全攻撃評価 (h18 fallback を含む) が確定して完全同値の候補に限定し、通常打牌より厳密に低い R/T の牌を最終打牌にします。
+
+**現時点では `decide_push_pull()` はこの値を読みません。** Push/Fold は上の ExpectedSelfTsumoValue threshold と既存 hard-safe fact で決まり、`R/T` は実放銃確率ではない structural risk evidence として debug log に記録し、上記の safety tie-break に限り最終打牌の比較に使います。複数リーチ・Combined threat・actionable OpenHandThreat 単独・テンパイ・二向聴以上では計算しません。
 
 ### 複数リーチの一向聴
 

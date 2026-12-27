@@ -13,13 +13,11 @@ const IISHANTEN: i8 = 1;
 /// 他家リーチ者がちょうど1人 (Combined threat ではない) の局面で、production の通常打牌後が
 /// ちょうど1向聴のときに求める exact ron-risk の観測値。
 ///
-/// 将来の1向聴 Push/Fold policy を検討するための観測値で、現在の [`decide_push_pull`] も action
-/// 選択もこの値を読まない。exact model は Reach Defense と同じ
+/// 押し引き判定そのものには使わず、既に Push となった完全同値候補の safety tie-break に利用する。
+/// exact model は Reach Defense と同じ
 /// [`CompressedHiddenHandStates`](crate::defense::CompressedHiddenHandStates) と
 /// [`RonRiskEvidence`] をそのまま使い、別の risk model を持たない。`R/T` は実放銃確率ではなく
 /// structural risk evidence で、source of truth は整数の `R` / `T`。
-///
-/// [`decide_push_pull`]: crate::push_pull::decide_push_pull
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IishantenReachRonRisk {
     /// 評価したリーチ者の席。
@@ -49,6 +47,9 @@ pub struct IishantenReachRonRiskSummary {
     pub candidate_count: usize,
     /// 選択打牌が最小 `R/T` と同率か。
     pub selected_is_minimum: bool,
+    /// StableOrder 直前まで攻撃評価が完全同値の候補に限って、通常打牌より厳密に安全な最善牌。
+    /// 同率なら通常打牌 selector の元の候補順を維持。通常打牌自体の観測値とは区別する。
+    pub safer_tied_discard: Option<(TileType, RonRiskEvidence)>,
 }
 
 impl IishantenReachRonRisk {
@@ -71,6 +72,7 @@ pub(crate) fn iishanten_reach_ron_risk(
     inputs: &PushPullInputs,
     selected_normal_discard: Option<&LegalAction>,
     iishanten_discards: TileTypeSet,
+    stable_order_tied_discards: &[TileType],
     legal_actions: &[LegalAction],
 ) -> Option<IishantenReachRonRisk> {
     if !inputs.is_single_reach_threat() || inputs.offense?.min_shanten_after_discard != IISHANTEN {
@@ -94,6 +96,7 @@ pub(crate) fn iishanten_reach_ron_risk(
             reacher,
             selected_discard,
             iishanten_discards,
+            stable_order_tied_discards,
             legal_actions,
         ),
     })
@@ -104,6 +107,7 @@ fn exact_summary(
     reacher: usize,
     selected_discard: TileType,
     iishanten_discards: TileTypeSet,
+    stable_order_tied_discards: &[TileType],
     legal_actions: &[LegalAction],
 ) -> Option<IishantenReachRonRiskSummary> {
     if !iishanten_discards.contains(selected_discard) {
@@ -132,7 +136,7 @@ fn exact_summary(
             by_tile_type.push((tile.tile_type(), evidence.evidence));
         }
     }
-    summarize_iishanten_ron_risk(selected_discard, &by_tile_type)
+    summarize_iishanten_ron_risk(selected_discard, &by_tile_type, stable_order_tied_discards)
 }
 
 /// 牌種ごとの exact evidence から、選択打牌の順位と最小 `R/T` を exact ratio comparison で求める。
@@ -141,6 +145,7 @@ fn exact_summary(
 pub(crate) fn summarize_iishanten_ron_risk(
     selected_discard: TileType,
     candidates: &[(TileType, RonRiskEvidence)],
+    stable_order_tied_discards: &[TileType],
 ) -> Option<IishantenReachRonRiskSummary> {
     let selected = candidates
         .iter()
@@ -158,12 +163,25 @@ pub(crate) fn summarize_iishanten_ron_risk(
         }
     }
 
+    // 元の完全同値 cohort の順序で比較する。通常打牌を初期値とし、厳密に低い R/T の場合のみ更新。
+    let mut best = (selected_discard, selected);
+    for tile in stable_order_tied_discards {
+        let evidence = candidates
+            .iter()
+            .find(|(candidate, _)| candidate == tile)?
+            .1;
+        if evidence.compare_ratio(&best.1)? == Ordering::Less {
+            best = (*tile, evidence);
+        }
+    }
+
     Some(IishantenReachRonRiskSummary {
         selected,
         minimum,
         selected_rank: strictly_safer + 1,
         candidate_count: candidates.len(),
         selected_is_minimum: selected.compare_ratio(&minimum)? == Ordering::Equal,
+        safer_tied_discard: (best.0 != selected_discard).then_some(best),
     })
 }
 

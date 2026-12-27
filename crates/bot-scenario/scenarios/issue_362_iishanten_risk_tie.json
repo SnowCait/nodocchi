@@ -1,0 +1,94 @@
+{
+  "hand": "4m 5m 2p 3p 4p 3s 3s 4s E E F F F",
+  "draw": "4s",
+  "dora_indicators": "7m",
+  "round_wind": "E",
+  "player_id": 1,
+  "oya": 3,
+  "kyoku": 4,
+  "honba": 1,
+  "kyotaku_points": 2000,
+  "scores": [
+    30300,
+    42000,
+    18000,
+    7700
+  ],
+  "remaining_tiles": 38,
+  "reached": [
+    false,
+    false,
+    true,
+    false
+  ],
+  "reach_discard_indices": [
+    null,
+    null,
+    7,
+    null
+  ],
+  "discards": [
+    "C S N W 4s 4p 4p 2s 9s",
+    "S W 9s 1p 8p 6p 6s 1s",
+    "W 9m 1s N 5p 1m 2m 3m",
+    "C 2m 9s 3s 1p 3p S S"
+  ],
+  "melds": [
+    [
+      {
+        "kind": "pon",
+        "tiles": "1m 1m 1m",
+        "called_tile": "1m"
+      }
+    ],
+    [],
+    [],
+    [
+      {
+        "kind": "chi",
+        "tiles": "5p 6p 7p",
+        "called_tile": "5p"
+      }
+    ]
+  ],
+  "post_reach_passed": [
+    "",
+    "",
+    "S 2s 1s 9s",
+    ""
+  ],
+  "temporary_passed": [
+    "",
+    "",
+    "S 9s",
+    "9s"
+  ],
+  "same_hand_passed": [
+    "6s 2m S 1s 3m",
+    "3m S 9s",
+    "S 2s 1s 9s",
+    "4p 6p 1m 6s 2m 2s 1s 3m 9s"
+  ],
+  "history_furiten": {
+    "same_turn": false,
+    "riichi_missed_win": false
+  },
+  "double_riichi": {
+    "eligible": false
+  },
+  "riichi_situation": {
+    "declared_double_riichi": [
+      null,
+      null,
+      false,
+      null
+    ],
+    "ippatsu": [
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "legal_dahai": "4m 5m 2p 3p 4p 3s 4s E F"
+}

@@ -463,7 +463,7 @@ pub struct PushPullInputs {
     /// 他家リーチ者がちょうど1人 (Combined threat ではない) で通常打牌後がちょうど1向聴の局面の、
     /// 1向聴候補の exact ron-risk summary。対象外の局面では `None`。
     ///
-    /// 将来の1向聴 Push/Fold policy のための観測値で、[`decide_push_pull`] は読まない。値を
+    /// 通常打牌の観測値と完全同値 cohort の安全度 tie-break 用の値で、[`decide_push_pull`] は読まない。値を
     /// 埋めるのは `NodocchiAgent` の通常打牌選択後の経路だけで、鳴き後の押し引きなど他の入口では
     /// 常に `None`。
     pub iishanten_reach_ron_risk: Option<IishantenReachRonRisk>,
@@ -1371,6 +1371,9 @@ pub(crate) fn log_push_pull_decision(
         iishanten_reach_ron_risk_selected_rank = ?ron_risk_exact.map(|exact| exact.selected_rank),
         iishanten_reach_ron_risk_candidate_count = ?ron_risk_exact.map(|exact| exact.candidate_count),
         iishanten_reach_ron_risk_selected_is_minimum = ?ron_risk_exact.map(|exact| exact.selected_is_minimum),
+        iishanten_reach_ron_risk_safer_tied_discard = ?ron_risk_exact.and_then(|exact| exact.safer_tied_discard).map(|(tile, _)| tile.to_mjai_string()),
+        iishanten_reach_ron_risk_safer_tied_ron_capable_weight = ?ron_risk_exact.and_then(|exact| exact.safer_tied_discard).map(|(_, evidence)| evidence.ron_capable_weight),
+        iishanten_reach_ron_risk_safer_tied_tenpai_weight = ?ron_risk_exact.and_then(|exact| exact.safer_tied_discard).map(|(_, evidence)| evidence.tenpai_weight),
         iishanten_reach_ron_risk_selected_suji_safety_rank = ?ron_risk.and_then(|ron_risk| suji_safety_rank_for(ron_risk.selected_discard, ron_risk.reacher, context)),
         iishanten_reach_ron_risk_selected_wall_rank = ?ron_risk.map(|ron_risk| wall_rank(ron_risk.selected_discard, context)),
         "push-pull decision",

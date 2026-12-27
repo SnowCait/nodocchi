@@ -46,8 +46,8 @@ use bot_logic::{
     TwoShantenProgressContinuationObserver, TwoShantenProgressSelfTsumoDiagnostic,
     TwoShantenSelfTsumoDiagnostic, TwoShantenSelfTsumoScope,
     best_discard_selection_index_with_forward_metrics,
-    best_discard_selection_index_with_stable_order_fallback,
     best_discard_selection_index_with_two_shanten_metrics,
+    best_discard_selection_with_stable_order_ties,
     best_two_shanten_progress_discard_among_observed, compare_discard_evaluations,
     current_tenpai_continuation_targets, diagnose_discard_evaluations_with_stable_order_fallback,
     diagnose_discard_evaluations_with_three_shanten_metrics, diagnose_discard_furiten,
@@ -110,6 +110,9 @@ pub(crate) struct DiscardActionSelection {
     /// 元の候補順を保ち、別の安全候補集合に絞って既存の1手比較で選ぶために再利用する。
     /// 通常打牌の選択そのものには影響しない。
     pub iishanten_evaluations: Vec<DiscardEvaluation>,
+    /// StableOrder の直前まで攻撃評価が完全同値で、horizon ごとの値も確定した合法牌種 (元の候補順)。
+    /// 押し引き判定後の単独リーチ一向聴 Push の safety tie-break にのみ利用する。
+    pub iishanten_stable_order_tied_discards: Vec<TileType>,
 }
 
 impl DiscardActionSelection {
@@ -136,6 +139,7 @@ impl DiscardActionSelection {
             damaten_value: None,
             tenpai_reach_timing: None,
             iishanten_evaluations: Vec::new(),
+            iishanten_stable_order_tied_discards: Vec::new(),
         }
     }
 }
@@ -1044,7 +1048,7 @@ fn selection_from_legal_evaluations(
     legal_actions: &[LegalAction],
 ) -> DiscardActionSelection {
     let current_tenpai_metrics = current_tenpai_metrics(current_tenpai);
-    let selected = production_selection_index(
+    let (selected, tied_indices) = production_selection_with_ties(
         &legal.evaluations,
         tenpai_wait,
         &current_tenpai_metrics,
@@ -1094,27 +1098,32 @@ fn selection_from_legal_evaluations(
         // 継続評価をやり直さない。
         tenpai_reach_timing: selected_tenpai.and_then(|value| value.continuation_timing),
         iishanten_evaluations,
+        iishanten_stable_order_tied_discards: tied_indices
+            .into_iter()
+            .map(|index| legal.evaluations[index].discard)
+            .collect(),
     }
 }
 
-fn production_selection_index(
+fn production_selection_with_ties(
     evaluations: &[DiscardEvaluation],
     forward_metrics: &[ForwardMetrics],
     current_tenpai_metrics: &[CurrentTenpaiMetrics],
     two_shanten: &TwoShantenProductionSelection,
     three_shanten: &[ThreeShantenMetrics],
     stable_order_fallback: &IishantenStableOrderFallback,
-) -> Option<usize> {
-    two_shanten.selected.or_else(|| {
-        best_discard_selection_index_with_stable_order_fallback(
-            evaluations,
-            forward_metrics,
-            current_tenpai_metrics,
-            &two_shanten.progress,
-            three_shanten,
-            &stable_order_fallback.metrics,
-        )
-    })
+) -> (Option<usize>, Vec<usize>) {
+    if let Some(index) = two_shanten.selected {
+        return (Some(index), Vec::new());
+    }
+    best_discard_selection_with_stable_order_ties(
+        evaluations,
+        forward_metrics,
+        current_tenpai_metrics,
+        &two_shanten.progress,
+        three_shanten,
+        &stable_order_fallback.metrics,
+    )
 }
 
 /// production の1向聴 StableOrder fallback。
@@ -2881,7 +2890,7 @@ pub(crate) fn select_best_normal_discard_evaluation(
         &mut NormalDiscardPhaseTimer::disabled(),
     );
 
-    production_selection_index(
+    production_selection_with_ties(
         &legal.evaluations,
         &metrics.forward,
         &current_tenpai_metrics(&current_tenpai),
@@ -2889,6 +2898,7 @@ pub(crate) fn select_best_normal_discard_evaluation(
         &metrics.three_shanten,
         &stable_order_fallback,
     )
+    .0
     .map(|index| legal.evaluations[index].clone())
 }
 
@@ -3502,6 +3512,7 @@ pub(crate) mod tests {
             damaten_value: None,
             tenpai_reach_timing: None,
             iishanten_evaluations: Vec::new(),
+            iishanten_stable_order_tied_discards: Vec::new(),
         };
 
         assert_eq!(selection.action, None);
@@ -7279,7 +7290,7 @@ pub(crate) mod tests {
         let empty_current_tenpai =
             vec![CurrentTenpaiCandidateEvaluation::default(); metrics.forward.len()];
         let selected = |three_shanten: &[ThreeShantenMetrics]| {
-            production_selection_index(
+            production_selection_with_ties(
                 &legal.evaluations,
                 &metrics.forward,
                 &current_tenpai_metrics(&empty_current_tenpai),
@@ -7287,6 +7298,7 @@ pub(crate) mod tests {
                 three_shanten,
                 &IishantenStableOrderFallback::default(),
             )
+            .0
             .map(|index| legal.evaluations[index].discard.to_mjai_string())
         };
         assert_eq!(selected(&[]).as_deref(), Some("4s"));
