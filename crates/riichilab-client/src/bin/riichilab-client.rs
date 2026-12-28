@@ -1,10 +1,12 @@
+use std::num::NonZeroUsize;
+
 use bot_core::NormalAgent;
 use riichilab_client::validation_policy::AgentKind;
 use riichilab_client::{
-    CliArgs, ClientConfig, ClientExitCondition, ConnectionMode, USAGE,
-    install_default_crypto_provider, logging, run_riichilab_client,
+    CliArgs, ClientConfig, ClientError, ClientExitCondition, ClientSessionOutcome, ConnectionMode,
+    USAGE, install_default_crypto_provider, logging, run_riichilab_client,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,21 +34,198 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(kind) => kind,
         None => AgentKind::from_env()?,
     };
-    let policy = agent_kind.response_policy();
-    let mut fallback_agent = NormalAgent;
+    info!(mode = %args.mode, agent_kind = %agent_kind, "selected mode and agent");
+    if let (true, Some(directory)) = (args.capture, args.log_dir.as_deref()) {
+        info!(log_dir = %directory.display(), "capturing the session to JSONL");
+    }
+    run_sessions(&args, config, agent_kind, logging).await?;
+    Ok(())
+}
 
+async fn run_sessions(
+    args: &CliArgs,
+    config: ClientConfig,
+    agent_kind: AgentKind,
+    logging: logging::LoggingControl,
+) -> Result<(), ClientError> {
+    let policy = agent_kind.response_policy();
     let exit_condition = match args.mode {
         ConnectionMode::Validate => ClientExitCondition::ValidationResult,
         ConnectionMode::Ranked => ClientExitCondition::EndGame,
     };
 
-    info!(mode = %args.mode, agent_kind = %agent_kind, "selected mode and agent");
-    if let (true, Some(directory)) = (args.capture, args.log_dir.as_deref()) {
-        info!(log_dir = %directory.display(), "capturing the session to JSONL");
+    let total = args.repeat.map(NonZeroUsize::get).unwrap_or(1);
+    for game in 1..=total {
+        if args.repeat.is_some() {
+            info!(game, total, "starting ranked game");
+        }
+        let mut fallback_agent = NormalAgent;
+        let output = args.log_dir.as_ref().map(|directory| {
+            riichilab_client::session::GameOutput::new(
+                directory.clone(),
+                args.capture,
+                logging.clone(),
+                agent_kind,
+            )
+        });
+        let outcome = run_riichilab_client(
+            config.clone(),
+            &mut fallback_agent,
+            policy,
+            exit_condition,
+            output,
+        )
+        .await?;
+        if outcome == ClientSessionOutcome::Incomplete {
+            if args.repeat.is_some() {
+                warn!(
+                    completed = game - 1,
+                    total, "ranked session ended before end_game; stopping"
+                );
+            }
+            break;
+        }
     }
-    let output = args.log_dir.map(|directory| {
-        riichilab_client::session::GameOutput::new(directory, args.capture, logging, agent_kind)
-    });
-    run_riichilab_client(config, &mut fallback_agent, policy, exit_condition, output).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use riichilab_client::CaptureRecord;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SessionEnd {
+        Complete,
+        Close,
+        Reset,
+    }
+
+    #[tokio::test]
+    async fn ranked_repeat_reconnects_only_after_end_game_and_keeps_outputs_separate() {
+        use SessionEnd::*;
+
+        let base = std::env::temp_dir().join(format!("riichilab-repeat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let logging = logging::init(true);
+
+        for (name, repeat, ends) in [
+            ("default", None, vec![Complete]),
+            ("single", Some("1"), vec![Complete]),
+            ("multiple", Some("3"), vec![Complete, Complete, Complete]),
+            ("closed", Some("3"), vec![Complete, Close]),
+            ("reset", Some("3"), vec![Complete, Reset]),
+        ] {
+            let directory = base.join(name);
+            let mut argv = vec![
+                "ranked".to_string(),
+                "--log-dir".to_string(),
+                directory.to_str().unwrap().to_string(),
+                "--capture".to_string(),
+            ];
+            if let Some(repeat) = repeat {
+                argv.extend(["--repeat".to_string(), repeat.to_string()]);
+            }
+            let args = CliArgs::parse(argv).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let config = ClientConfig::from_parts(
+                "test-token".into(),
+                Some(format!("ws://{}", listener.local_addr().unwrap())),
+            );
+            let games = ends
+                .iter()
+                .enumerate()
+                .map(|(index, &end)| (format!("3f2a9c1e-5b7d-4e8a-9c16-{:012}", index + 1), end))
+                .collect::<Vec<_>>();
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let server_games = games.clone();
+            let server_accepted = accepted.clone();
+            let server = tokio::spawn(async move {
+                for (id, end) in server_games {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = accept_async(socket).await.unwrap();
+                    server_accepted.fetch_add(1, Ordering::Relaxed);
+                    socket
+                        .send(Message::Text(
+                            format!(r#"{{"type":"start_game","id":0,"game_uuid":"{id}"}}"#).into(),
+                        ))
+                        .await
+                        .unwrap();
+                    match end {
+                        Complete => {
+                            socket
+                                .send(Message::Text(
+                                    r#"{"type":"end_game","scores":[30000,25000,25000,20000]}"#
+                                        .into(),
+                                ))
+                                .await
+                                .unwrap();
+                            assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+                        }
+                        Close => socket.send(Message::Close(None)).await.unwrap(),
+                        Reset => {}
+                    }
+                }
+            });
+
+            let result = run_sessions(&args, config, AgentKind::Normal, logging.clone()).await;
+            assert_eq!(result.is_err(), ends.last() == Some(&Reset), "{name}");
+            assert_eq!(accepted.load(Ordering::Relaxed), games.len(), "{name}");
+            server.await.unwrap();
+
+            let paths: Vec<_> = std::fs::read_dir(&directory)
+                .unwrap()
+                .flat_map(|day| std::fs::read_dir(day.unwrap().path()).unwrap())
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(paths.len(), games.len() * 2, "{name}");
+            for (id, end) in &games {
+                let log = paths
+                    .iter()
+                    .find(|path| {
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .ends_with(&format!("_{id}.log"))
+                    })
+                    .unwrap();
+                let capture = log.with_file_name(format!(
+                    "{}-capture.jsonl",
+                    log.file_stem().unwrap().to_string_lossy()
+                ));
+                let entries = std::fs::read_to_string(capture).unwrap();
+                let records = entries
+                    .lines()
+                    .map(|line| CaptureRecord::from_json_line(line).unwrap())
+                    .collect::<Vec<_>>();
+                assert!(entries.contains(id));
+                assert_eq!(records.first().unwrap().event_type(), Some("start_game"));
+                assert_eq!(records.len(), if *end == Complete { 2 } else { 1 });
+                assert_eq!(
+                    records.last().unwrap().event_type(),
+                    Some(if *end == Complete {
+                        "end_game"
+                    } else {
+                        "start_game"
+                    })
+                );
+                let text = std::fs::read_to_string(log).unwrap();
+                assert!(text.contains(id));
+                assert_eq!(text.contains("replay_url="), *end == Complete, "{text}");
+                for (other, _) in &games {
+                    if other != id {
+                        assert!(!text.contains(other));
+                        assert!(!entries.contains(other));
+                    }
+                }
+            }
+        }
+
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

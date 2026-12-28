@@ -4,7 +4,9 @@ use riichilab_client::capture::CaptureRecord;
 use riichilab_client::logging;
 use riichilab_client::session::GameOutput;
 use riichilab_client::validation_policy::AgentKind;
-use riichilab_client::{ClientConfig, ClientExitCondition, run_riichilab_client};
+use riichilab_client::{
+    ClientConfig, ClientExitCondition, ClientSessionOutcome, run_riichilab_client,
+};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use tracing::instrument::WithSubscriber;
@@ -138,7 +140,7 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
         if disconnect {
             assert!(result.is_err());
         } else {
-            result.unwrap();
+            assert_eq!(result.unwrap(), ClientSessionOutcome::Completed);
         }
         server.await.unwrap();
         tracing::info!("outside game after");

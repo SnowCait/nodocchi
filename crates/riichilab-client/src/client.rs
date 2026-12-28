@@ -40,6 +40,13 @@ pub enum ClientExitCondition {
     ValidationResult,
 }
 
+/// Whether the configured terminal event was received before the connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientSessionOutcome {
+    Completed,
+    Incomplete,
+}
+
 pub(crate) fn should_finish_after_event(
     exit_condition: ClientExitCondition,
     event: &MjaiEvent,
@@ -303,7 +310,7 @@ pub async fn run_riichilab_client<A, P>(
     policy: P,
     exit_condition: ClientExitCondition,
     mut output: Option<crate::session::GameOutput>,
-) -> Result<(), ClientError>
+) -> Result<ClientSessionOutcome, ClientError>
 where
     A: Agent,
     P: Fn(&ValidationState, &GameContext, u64, &[MjaiPossibleAction]) -> Option<MjaiAction>,
@@ -320,7 +327,10 @@ where
     let mut state = ValidationState::new();
     let mut replay_url = None;
 
-    while let Some(message) = ws_stream.next().await {
+    let outcome = loop {
+        let Some(message) = ws_stream.next().await else {
+            break ClientSessionOutcome::Incomplete;
+        };
         let message = match message {
             Ok(message) => message,
             Err(e) => {
@@ -674,24 +684,24 @@ where
                     if let Err(e) = ws_stream.send(Message::Close(None)).await {
                         debug!(error = %e, "failed to send close frame");
                     }
-                    break;
+                    break ClientSessionOutcome::Completed;
                 }
             }
             Message::Close(frame) => {
                 info!(frame = ?frame, "connection closed by server");
-                break;
+                break ClientSessionOutcome::Incomplete;
             }
             other => {
                 debug!(message = ?other, "ignoring non-text message");
             }
         }
-    }
+    };
 
     info!("client finished");
     if let Some(output) = &output {
         output.finish();
     }
-    Ok(())
+    Ok(outcome)
 }
 
 #[cfg(test)]

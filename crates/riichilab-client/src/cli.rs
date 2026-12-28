@@ -1,9 +1,10 @@
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use crate::config::ClientConfig;
 use crate::validation_policy::AgentKind;
 
-pub const USAGE: &str = "usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-dir <PATH>] [--capture]";
+pub const USAGE: &str = "usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-dir <PATH>] [--capture] [--repeat <N> (ranked only)]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConnectionMode {
@@ -36,6 +37,7 @@ pub struct CliArgs {
     pub agent: Option<AgentKind>,
     pub log_dir: Option<PathBuf>,
     pub capture: bool,
+    pub repeat: Option<NonZeroUsize>,
 }
 
 impl CliArgs {
@@ -48,6 +50,7 @@ impl CliArgs {
         let mut agent = None;
         let mut log_dir = None;
         let mut capture = false;
+        let mut repeat = None;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -69,6 +72,14 @@ impl CliArgs {
                     log_dir = Some(PathBuf::from(value));
                 }
                 "--capture" => capture = true,
+                "--repeat" => {
+                    let value = args.next().ok_or(CliError::MissingRepeatValue)?;
+                    repeat = Some(
+                        value
+                            .parse::<NonZeroUsize>()
+                            .map_err(|_| CliError::InvalidRepeatValue(value))?,
+                    );
+                }
                 other if other.starts_with('-') => {
                     return Err(CliError::UnknownOption(other.to_string()));
                 }
@@ -79,11 +90,16 @@ impl CliArgs {
         if capture && log_dir.is_none() {
             return Err(CliError::CaptureRequiresLogDir);
         }
+        let mode = mode.unwrap_or_default();
+        if repeat.is_some() && mode != ConnectionMode::Ranked {
+            return Err(CliError::RepeatRequiresRanked);
+        }
         Ok(Self {
-            mode: mode.unwrap_or_default(),
+            mode,
             agent,
             log_dir,
             capture,
+            repeat,
         })
     }
 }
@@ -107,6 +123,15 @@ pub enum CliError {
 
     #[error("--capture requires --log-dir")]
     CaptureRequiresLogDir,
+
+    #[error("--repeat requires a value")]
+    MissingRepeatValue,
+
+    #[error("--repeat must be a positive integer: {0}")]
+    InvalidRepeatValue(String),
+
+    #[error("--repeat is only supported in ranked mode")]
+    RepeatRequiresRanked,
 }
 
 #[cfg(test)]
@@ -124,6 +149,7 @@ mod tests {
         assert_eq!(args.agent, None);
         assert_eq!(args.log_dir, None);
         assert!(!args.capture);
+        assert_eq!(args.repeat, None);
     }
 
     #[test]
@@ -136,6 +162,36 @@ mod tests {
     fn parses_ranked_mode() {
         let args = parse(&["ranked"]).unwrap();
         assert_eq!(args.mode, ConnectionMode::Ranked);
+    }
+
+    #[test]
+    fn parses_repeat_only_for_ranked() {
+        assert_eq!(parse(&["ranked"]).unwrap().repeat, None);
+        assert_eq!(
+            parse(&["ranked", "--repeat", "1"]).unwrap().repeat,
+            NonZeroUsize::new(1)
+        );
+        assert_eq!(
+            parse(&["--repeat", "10", "ranked"]).unwrap().repeat,
+            NonZeroUsize::new(10)
+        );
+        for args in [vec!["validate", "--repeat", "1"], vec!["--repeat", "10"]] {
+            assert_eq!(parse(&args), Err(CliError::RepeatRequiresRanked));
+        }
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_repeat() {
+        assert_eq!(
+            parse(&["ranked", "--repeat"]),
+            Err(CliError::MissingRepeatValue)
+        );
+        for value in ["0", "-1", "1.5", "abc"] {
+            assert_eq!(
+                parse(&["ranked", "--repeat", value]),
+                Err(CliError::InvalidRepeatValue(value.into()))
+            );
+        }
     }
 
     #[test]
