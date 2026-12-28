@@ -82,6 +82,8 @@ cargo run -p riichilab-client --bin riichilab-client -- \
   --log-dir logs
 ```
 
+ランク戦の開始時には、`start_game` の INFO log に牌譜 URL (`https://riichi.dev/games/{game_uuid}`) を表示します。`--log-dir` が未指定でも console に表示し、指定した場合は通常 log にも記録します。validation は公開牌譜がないため URL を表示しません。
+
 指定された directory の下に、`start_game` を受け取った時点のローカル日時と、RiichiLab が発行する `game_uuid` を使って保存します。日付 directory は自動生成され、対局中に日付が変わっても保存先は変わりません。通常 log は追記され、ANSI escape sequence を含みません。対局開始前の log は console のみです。`--log-dir` 未指定時は file を作成しません。
 
 ```text
