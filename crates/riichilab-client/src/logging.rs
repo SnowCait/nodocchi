@@ -20,6 +20,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, fmt};
 
 pub(crate) const SLOW_REQUEST_TARGET: &str = "riichilab_client::slow_request";
+pub(crate) const DETAIL_EVENT_NAME: &str = "riichilab_detail";
 
 #[derive(Clone, Default)]
 pub struct LoggingControl {
@@ -76,7 +77,8 @@ pub fn init(has_log_dir: bool) -> LoggingControl {
     let subscriber = tracing_subscriber::registry().with(
         fmt::layer()
             .with_filter(env_filter(&policy.console))
-            .with_filter(regular_log_filter()),
+            .with_filter(regular_log_filter())
+            .with_filter(console_detail_filter(rust_log.is_none())),
     );
     if has_log_dir {
         let normal = control.normal.clone();
@@ -123,6 +125,11 @@ fn slow_request_filter() -> FilterFn<impl Fn(&Metadata<'_>) -> bool + Clone> {
 
 fn regular_log_filter() -> FilterFn<impl Fn(&Metadata<'_>) -> bool + Clone> {
     filter_fn(|metadata| metadata.target() != SLOW_REQUEST_TARGET)
+}
+
+// event 名だけで分類し、既存の target・level・出力内容を file 側で維持する。
+fn console_detail_filter(compact: bool) -> FilterFn<impl Fn(&Metadata<'_>) -> bool + Clone> {
+    filter_fn(move |metadata| !compact || metadata.name() != DETAIL_EVENT_NAME)
 }
 
 #[derive(Clone)]
@@ -248,6 +255,82 @@ pub(crate) fn capture_investigation_log(name: &str, f: impl FnOnce()) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_is_compact_by_default_and_explicit_rust_log_overrides_it() {
+        for (name, has_log_dir, rust_log) in [
+            ("no-file", false, None),
+            ("with-file", true, None),
+            ("explicit-info", true, Some("info")),
+        ] {
+            let console_path = temp_log_path(&format!("compact-console-{name}"));
+            let log_path = temp_log_path(&format!("compact-file-{name}"));
+            let _ = std::fs::remove_file(&console_path);
+            let _ = std::fs::remove_file(&log_path);
+            let (console_writer, console_guard) =
+                tracing_appender::non_blocking(open_log_file(&console_path).unwrap());
+            let (file_writer, file_guard) = if has_log_dir {
+                let (writer, guard) =
+                    tracing_appender::non_blocking(open_log_file(&log_path).unwrap());
+                (Some(writer), Some(guard))
+            } else {
+                (None, None)
+            };
+            let policy = resolve_filter_policy(rust_log, has_log_dir);
+            let subscriber = tracing_subscriber::registry()
+                .with(
+                    file_layer(console_writer)
+                        .with_filter(env_filter(&policy.console))
+                        .with_filter(regular_log_filter())
+                        .with_filter(console_detail_filter(rust_log.is_none())),
+                )
+                .with(file_writer.map(|writer| {
+                    file_layer(writer)
+                        .with_filter(env_filter(policy.file.as_deref().unwrap()))
+                        .with_filter(regular_log_filter())
+                }));
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!("start_kyoku");
+                crate::client::log_action_sent(
+                    &crate::MjaiAction::None {
+                        request_id: Some(7),
+                    },
+                    7,
+                    r#"{"type":"none","request_id":7}"#,
+                );
+                crate::client::log_meld_applied(1, 0, "P", &["P".to_string(), "P".to_string()]);
+                tracing::warn!("action_ack defaulted");
+                tracing::error!("websocket error");
+            });
+            drop(console_guard);
+            drop(file_guard);
+
+            let console = std::fs::read_to_string(&console_path).unwrap();
+            let _ = std::fs::remove_file(&console_path);
+            for progress in ["start_kyoku", "action_ack defaulted", "websocket error"] {
+                assert!(console.contains(progress), "{console}");
+            }
+            for detail in ["action sent", "meld applied"] {
+                assert_eq!(console.contains(detail), rust_log.is_some(), "{console}");
+            }
+            if has_log_dir {
+                let file = std::fs::read_to_string(&log_path).unwrap();
+                let _ = std::fs::remove_file(&log_path);
+                assert!(
+                    file.contains("riichilab_client::client: action sent"),
+                    "{file}"
+                );
+                assert!(
+                    file.contains("riichilab_client::client: meld applied"),
+                    "{file}"
+                );
+                assert!(
+                    file.contains(r#"response={"type":"none","request_id":7}"#),
+                    "{file}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn slow_log_path_adds_suffix_before_log_extension() {
