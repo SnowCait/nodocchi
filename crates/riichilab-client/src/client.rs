@@ -15,6 +15,7 @@ use crate::convert::{
     checked_legal_action_to_mjai_action, fallback_mjai_action_from_possible_actions,
     possible_actions_to_legal_actions,
 };
+use crate::logging::DETAIL_EVENT_NAME;
 use crate::observation::{ObservationPayload, game_context_from_decoded_observation};
 use crate::protocol::{
     ActionAckStatus, MjaiAction, MjaiEvent, MjaiPossibleAction, mjai_action_type,
@@ -260,14 +261,15 @@ fn log_start_game(actor: u8, game_uuid: Option<&str>, exit_condition: ClientExit
 
 /// WebSocket へ送った payload そのものを `action sent` INFO へ1件だけ記録する。
 ///
-/// INFO 無効時は診断値を一切構築しないよう `enabled!` で先に打ち切る。`enabled!` と `info!` は
-/// target 未指定で同じ module path を使う。
+/// module の INFO 無効時は `enabled!` で先に打ち切る。event 名による console filter は
+/// `info!` 側で適用される。
 pub(crate) fn log_action_sent(response: &MjaiAction, request_action_id: u64, json: &str) {
     if !tracing::enabled!(tracing::Level::INFO) {
         return;
     }
     let sent = sent_action_log_fields(response);
     info!(
+        name: DETAIL_EVENT_NAME,
         request_id = ?sent.request_id,
         request_action_id,
         actor = ?sent.actor,
@@ -281,7 +283,7 @@ pub(crate) fn log_action_sent(response: &MjaiAction, request_action_id: u64, jso
 
 /// server が実際に適用した副露を、送信 payload と突き合わせられるよう INFO で記録する。
 pub(crate) fn log_meld_applied(actor: u8, target: u8, pai: &str, consumed: &[String]) {
-    info!(actor, target, pai = ?pai, consumed = ?consumed, "meld applied");
+    info!(name: DETAIL_EVENT_NAME, actor, target, pai = ?pai, consumed = ?consumed, "meld applied");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,13 +411,13 @@ where
                         debug!(actor, "reach");
                     }
                     MjaiEvent::Hora { actor, target, pai } => {
-                        info!(actor, target = ?target, pai = ?pai, "hora");
+                        info!(name: DETAIL_EVENT_NAME, actor, target = ?target, pai = ?pai, "hora");
                     }
                     MjaiEvent::Ryukyoku { reason } => {
-                        info!(reason = ?reason, "ryukyoku");
+                        info!(name: DETAIL_EVENT_NAME, reason = ?reason, "ryukyoku");
                     }
                     MjaiEvent::EndKyoku { .. } => {
-                        info!("end_kyoku");
+                        info!(name: DETAIL_EVENT_NAME, "end_kyoku");
                     }
                     MjaiEvent::RequestAction {
                         request_id,
@@ -582,6 +584,7 @@ where
                     } => match status {
                         ActionAckStatus::Accepted => {
                             info!(
+                                name: DETAIL_EVENT_NAME,
                                 request_id,
                                 status = ?status,
                                 elapsed_ms = ?elapsed_ms,

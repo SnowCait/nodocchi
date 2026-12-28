@@ -52,11 +52,11 @@ cargo run -p riichilab-client --bin riichilab-client -- \
 starting riichilab-client version=0.1.0 git_revision=896a6ef94a00b45f4e14af6064f42439af150559
 ```
 
-`RUST_LOG` を指定せずに起動した場合、console は従来どおり `info` だけを表示します。`--log-dir <PATH>` を指定すると、console を静かに保ったまま file 側へ判断調査用 preset を自動適用します。
+`RUST_LOG` を指定しない場合、console は接続・対局や各局の開始・対局結果などの進捗と WARN / ERROR を中心に表示します。action 送信・正常受理通知・副露・和了・流局・局終了の詳細な INFO log は console から除きます。`--log-dir <PATH>` を指定すると file 側には従来の詳細な INFO log と判断調査用 preset を記録します。`--log-dir` の有無によって既定の console 表示は変わりません。
 
 | 出力先 | `RUST_LOG` 未指定時の filter |
 | --- | --- |
-| console | 全体 `info` |
+| console | 全体 `info`（詳細な対局中 INFO を除く） |
 | log file | 全体 `info`、agent decision `debug`、push/pull `debug`、通常打牌候補比較 `trace`、防御候補比較 `trace` |
 
 通常の実戦調査では、次のように `--log-dir` を指定するだけで後から判断根拠を確認できます。
@@ -72,7 +72,7 @@ investigation preset の target は既存 instrumentation の `bot_core::agent_d
 
 判断ログは production selection が既に計算した exact evidence を記録します。現物などで production decision が exact model を必要としなかった場合は、ログのためだけに追加評価せず、R/T fields を unknown のまま残します。
 
-`RUST_LOG` を明示した場合は特殊調査用の override として扱い、console と file の両方へその filter をそのまま適用します。この場合、investigation preset は暗黙に追加しません。
+`RUST_LOG` を明示した場合は特殊調査用の override として扱い、console と file の両方へその filter をそのまま適用します。この場合、investigation preset や console の詳細 INFO 除外は暗黙に追加しません。従来の INFO をすべて console で確認したい場合は `RUST_LOG=info` を指定します。
 
 ```bash
 RUST_LOG=bot_core::push_pull=trace \
