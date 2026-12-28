@@ -411,7 +411,7 @@ exact model が使うロン不能牌もこの `Riichi` の根拠と同じで、�
 
 ## fallback と source of truth
 
-selection は production selector が source of truth です。diagnostics は同じ selector の結果を `selected` として表示し、`act()` と `diagnose()` で別の防御ロジックを持ちません。リーチ者ごとの exact evidence も、選択に使ったものと同じ evaluation を表示します。`Push` では通常打牌の優先順を変えず、`Fold` のときだけ該当 threat 用 fallback を先に試します。副露脅威単独の一向聴では、[安全な代替打牌](push-pull.md#副露脅威単独の一向聴における-exact-rt-と安全な代替打牌) を通常の防御 fallback より優先する例外があります。
+selection は production selector が source of truth です。diagnostics は同じ selector の結果を `selected` として表示し、`act()` と `diagnose()` で別の防御ロジックを持ちません。リーチ者ごとの exact evidence も、選択に使ったものと同じ evaluation を表示します。`Push` では通常打牌の優先順を変えず、`Fold` のときだけ該当 threat 用 fallback を先に試します。単独リーチの一向聴 Fold 時は[現物の一向聴維持](push-pull.md#単独リーチの一向聴-fold-時の現物維持)を優先します。副露脅威単独の一向聴では、[安全な代替打牌](push-pull.md#副露脅威単独の一向聴における-exact-rt-と安全な代替打牌) を通常の防御 fallback より優先する例外があります。
 
 ## 防御候補の ordering
 

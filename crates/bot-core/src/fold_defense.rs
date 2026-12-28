@@ -1,6 +1,6 @@
 //! Fold 時に threat の組み合わせから defense family を選び、既存 evaluator を呼び出す。
 
-use crate::action::LegalAction;
+use crate::action::{LegalAction, preferred_dahai_action_for_type};
 use crate::combined_defense::{
     CombinedDefenseCategory, CombinedDefenseEvaluation, combined_threat_defense_targets,
     evaluate_combined_threat_defense_fallback_action_with_kind,
@@ -8,13 +8,15 @@ use crate::combined_defense::{
 use crate::context::GameContext;
 use crate::defense::{
     DefenseFallbackEvaluation, DefenseFallbackKind, evaluate_defense_fallback_action_with_kind,
-    log_defense_fallback_evaluation,
+    is_genbutsu_for_all_reached, log_defense_fallback_evaluation,
 };
+use crate::discard_selection::select_best_one_step_evaluation;
 use crate::open_hand_defense::{
     OpenHandDefenseCategory, OpenHandDefenseEvaluation, actionable_open_hand_threat_players,
     evaluate_open_hand_defense_fallback_action_with_kind,
 };
 use crate::push_pull::PushPullInputs;
+use bot_logic::DiscardEvaluation;
 
 /// Fold defense が選んだ defense family と、その family 内の選択種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,8 @@ impl<'a> FoldDefenseEvaluation<'a> {
 
 /// Fold 時の threat 構成に対応する既存 defense evaluator を一度だけ呼ぶ。
 ///
+/// 通常打牌選択の1向聴候補が渡された単独リーチ局面では、現物で1向聴を維持する打牌を優先する。
+/// ベタ降り診断や通常打牌を省略した経路は空の候補を渡し、従来の防御順位を使う。
 /// routing 条件は [`PushPullInputs`] が持つ production facts / classification をそのまま使う。
 /// `collect_exact_evidence_for_genbutsu` は diagnostics が有効な場合だけ true で、通常の `act()`
 /// では現物選択後に exact model を追加実行しない。
@@ -81,6 +85,7 @@ pub(crate) fn evaluate_fold_defense<'a>(
     context: &GameContext,
     legal_actions: &'a [LegalAction],
     inputs: &PushPullInputs,
+    iishanten_evaluations: &[DiscardEvaluation],
     collect_exact_evidence_for_genbutsu: bool,
 ) -> FoldDefenseEvaluation<'a> {
     if inputs.has_combined_threat() {
@@ -96,8 +101,19 @@ pub(crate) fn evaluate_fold_defense<'a>(
     }
 
     if inputs.opponent_reach_count > 0 {
-        let evaluation =
+        let mut evaluation =
             evaluate_reach_defense(context, legal_actions, collect_exact_evidence_for_genbutsu);
+        if inputs.opponent_reach_count == 1
+            && let Some((_, DefenseFallbackKind::Genbutsu)) = evaluation.selected
+            && let Some(best) = select_best_one_step_evaluation(
+                iishanten_evaluations
+                    .iter()
+                    .filter(|candidate| is_genbutsu_for_all_reached(candidate.discard, context)),
+            )
+            && let Some(action) = preferred_dahai_action_for_type(legal_actions, best.discard)
+        {
+            evaluation.selected = Some((action, DefenseFallbackKind::Genbutsu));
+        }
         log_defense_fallback_evaluation(context, &evaluation, legal_actions);
         return FoldDefenseEvaluation::Reach(evaluation);
     }

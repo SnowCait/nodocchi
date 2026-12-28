@@ -71,7 +71,7 @@ fn routes_a_reached_opponent_to_reach_defense() {
     assert_eq!(inputs.opponent_reach_count, 1);
     assert!(!inputs.has_combined_threat());
 
-    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, false);
+    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, &[], false);
     let selected = evaluation.selected().expect("reach defense selects a tile");
 
     assert_eq!(selected.action, &dahai(89));
@@ -92,7 +92,7 @@ fn routes_an_actionable_open_hand_to_open_hand_defense() {
         vec![2]
     );
 
-    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, false);
+    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, &[], false);
     let selected = evaluation
         .selected()
         .expect("open-hand defense selects a tile");
@@ -111,7 +111,7 @@ fn routes_combined_threats_to_combined_defense() {
     let inputs = push_pull_inputs_from_context(&context, &actions);
     assert!(inputs.has_combined_threat());
 
-    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, false);
+    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, &[], false);
     let selected = evaluation
         .selected()
         .expect("combined defense selects a tile");
@@ -135,7 +135,7 @@ fn returns_none_when_the_routed_defense_cannot_select_a_tile() {
         PushPullMode::Fold
     );
 
-    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, false);
+    let evaluation = evaluate_fold_defense(&context, &actions, &inputs, &[], false);
     assert!(matches!(evaluation, FoldDefenseEvaluation::Reach(_)));
     assert!(evaluation.selected().is_none());
 }
