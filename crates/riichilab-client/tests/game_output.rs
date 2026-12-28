@@ -7,13 +7,32 @@ use riichilab_client::validation_policy::AgentKind;
 use riichilab_client::{ClientConfig, ClientExitCondition, run_riichilab_client};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tracing::instrument::WithSubscriber;
 
 const GAME: &str = "3f2a9c1e-5b7d-4e8a-9c16-0d2f4a6b8c1e";
+
+fn assert_replay_url(log: &str, expected: bool) {
+    let replay_lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("replay_url="))
+        .collect();
+    if expected {
+        assert_eq!(replay_lines.len(), 1, "{log}");
+        assert!(
+            replay_lines[0].contains("end_game")
+                && replay_lines[0].contains(&format!("replay_url=https://riichi.dev/games/{GAME}")),
+            "{log}"
+        );
+    } else {
+        assert!(replay_lines.is_empty(), "{log}");
+    }
+}
 
 #[tokio::test]
 async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure() {
     let base = std::env::temp_dir().join(format!("riichilab-game-output-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
     let logging = logging::init(true);
     tracing::info!("outside game before");
     for (mode, exit, blocked, disconnect) in [
@@ -32,7 +51,6 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
     ] {
         let dir = base.join(mode);
         if blocked {
-            std::fs::create_dir_all(&base).unwrap();
             std::fs::write(&dir, b"not a directory").unwrap();
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -75,14 +93,28 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
         let output = (mode != "no-log-dir")
             .then(|| GameOutput::new(dir.clone(), true, logging.clone(), AgentKind::Normal));
         let config = ClientConfig::from_parts("test-token".into(), Some(endpoint));
-        let result = run_riichilab_client(
+        let run = run_riichilab_client(
             config,
             &mut agent,
             AgentKind::Normal.response_policy(),
             exit,
             output,
-        )
-        .await;
+        );
+        let result = if matches!(mode, "missing-uuid" | "invalid-uuid" | "no-log-dir") {
+            let console_path = base.join(format!("{mode}-console.log"));
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::fs::File::create(&console_path).unwrap())
+                .finish();
+            let result = run.with_subscriber(subscriber).await;
+            let console = std::fs::read_to_string(console_path).unwrap();
+            assert!(console.contains("start_game"), "{console}");
+            assert!(console.contains("end_game"), "{console}");
+            assert_replay_url(&console, mode == "no-log-dir");
+            result
+        } else {
+            run.await
+        };
         if disconnect {
             assert!(result.is_err());
         } else {
@@ -124,21 +156,7 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
             if !disconnect {
                 assert!(log.contains("end_game"), "{log}");
             }
-            let replay_lines: Vec<_> = log
-                .lines()
-                .filter(|line| line.contains("replay_url="))
-                .collect();
-            if mode == "ranked" {
-                assert_eq!(replay_lines.len(), 1, "{log}");
-                assert!(
-                    replay_lines[0].contains("end_game")
-                        && replay_lines[0]
-                            .contains(&format!("replay_url=https://riichi.dev/games/{GAME}")),
-                    "{log}"
-                );
-            } else {
-                assert!(replay_lines.is_empty(), "{log}");
-            }
+            assert_replay_url(&log, mode == "ranked");
             if matches!(exit, ClientExitCondition::ValidationResult) {
                 assert!(log.contains("validation_result: passed"), "{log}");
             }
