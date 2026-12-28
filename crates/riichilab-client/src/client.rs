@@ -360,9 +360,19 @@ where
                         info!(actor = id, "start_game");
                     }
                     MjaiEvent::StartKyoku {
-                        kyoku, honba, oya, ..
+                        kyoku,
+                        honba,
+                        oya,
+                        scores,
+                        ..
                     } => {
-                        info!(kyoku = ?kyoku, honba = ?honba, oya = ?oya, "start_kyoku");
+                        info!(
+                            kyoku = ?kyoku,
+                            honba = ?honba,
+                            oya = ?oya,
+                            scores = scores.as_deref().map(tracing::field::debug),
+                            "start_kyoku"
+                        );
                     }
                     MjaiEvent::Tsumo { actor, pai } => {
                         debug!(actor, pai = %pai, "tsumo");
@@ -414,7 +424,7 @@ where
                         info!(name: DETAIL_EVENT_NAME, reason = ?reason, "ryukyoku");
                     }
                     MjaiEvent::EndKyoku { .. } => {
-                        info!("end_kyoku");
+                        info!(name: DETAIL_EVENT_NAME, "end_kyoku");
                     }
                     MjaiEvent::RequestAction {
                         request_id,
