@@ -52,7 +52,7 @@ cargo run -p riichilab-client --bin riichilab-client -- \
 starting riichilab-client version=0.1.0 git_revision=896a6ef94a00b45f4e14af6064f42439af150559
 ```
 
-`RUST_LOG` を指定しない場合、console は接続・対局や各局の開始・終了・対局結果などの進捗と WARN / ERROR を中心に表示します。action 送信・正常受理通知・副露・和了・流局の詳細な INFO log は console から除きます。`--log-dir <PATH>` を指定すると file 側には従来の詳細な INFO log と判断調査用 preset を記録します。`--log-dir` の有無によって既定の console 表示は変わりません。
+`RUST_LOG` を指定しない場合、console は接続・対局や各局の開始・対局結果などの進捗と WARN / ERROR を中心に表示します。action 送信・正常受理通知・副露・和了・流局・局終了の詳細な INFO log は console から除きます。`--log-dir <PATH>` を指定すると file 側には従来の詳細な INFO log と判断調査用 preset を記録します。`--log-dir` の有無によって既定の console 表示は変わりません。
 
 | 出力先 | `RUST_LOG` 未指定時の filter |
 | --- | --- |
@@ -81,6 +81,8 @@ cargo run -p riichilab-client --bin riichilab-client -- \
   --agent nodocchi \
   --log-dir logs
 ```
+
+各局の `start_kyoku` の INFO log には、server から提供された局開始時の全プレイヤーの点棒 (`scores`、seat index 順) を表示します。次局の開始時に前局の精算後の点棒、対局終了時の `end_game` で最終点棒を確認できます。
 
 ランク戦の終了時には、`end_game` の INFO log に牌譜 URL (`https://riichi.dev/games/{game_uuid}`) を表示します。`--log-dir` が未指定でも console に表示し、指定した場合は通常 log にも記録します。validation は公開牌譜がないため URL を表示しません。対局終了前に切断された場合も URL は表示しません。
 

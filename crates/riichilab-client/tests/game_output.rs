@@ -75,6 +75,16 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
             }
             socket
                 .send(Message::Text(
+                    r#"{"type":"start_kyoku","scores":[30800,19200,25000,25000]}"#.into(),
+                ))
+                .await
+                .unwrap();
+            socket
+                .send(Message::Text(r#"{"type":"end_kyoku"}"#.into()))
+                .await
+                .unwrap();
+            socket
+                .send(Message::Text(
                     r#"{"type":"end_game","scores":[25000,25000,25000,25000]}"#.into(),
                 ))
                 .await
@@ -108,6 +118,16 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
                 .finish();
             let result = run.with_subscriber(subscriber).await;
             let console = std::fs::read_to_string(console_path).unwrap();
+            let starts: Vec<_> = console
+                .lines()
+                .filter(|line| line.contains("start_kyoku"))
+                .collect();
+            assert_eq!(starts.len(), 2, "{console}");
+            assert!(!starts[0].contains("scores="), "{console}");
+            assert!(
+                starts[1].contains("scores=[30800, 19200, 25000, 25000]"),
+                "{console}"
+            );
             assert!(console.contains("start_game"), "{console}");
             assert!(console.contains("end_game"), "{console}");
             assert_replay_url(&console, mode == "no-log-dir");
@@ -152,8 +172,19 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
                 "{log}"
             );
             assert!(log.contains("start_game"), "{log}");
-            assert!(!log.contains("start_kyoku"), "{log}");
-            if !disconnect {
+            let starts: Vec<_> = log
+                .lines()
+                .filter(|line| line.contains("start_kyoku"))
+                .collect();
+            if disconnect {
+                assert!(starts.is_empty(), "{log}");
+            } else {
+                assert_eq!(starts.len(), 1, "{log}");
+                assert!(
+                    starts[0].contains("scores=[30800, 19200, 25000, 25000]"),
+                    "{log}"
+                );
+                assert!(log.contains("end_kyoku"), "{log}");
                 assert!(log.contains("end_game"), "{log}");
             }
             assert_replay_url(&log, mode == "ranked");

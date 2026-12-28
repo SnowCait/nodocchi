@@ -204,6 +204,8 @@ pub enum MjaiEvent {
         #[serde(default)]
         oya: Option<u8>,
         #[serde(default)]
+        scores: Option<Vec<i32>>,
+        #[serde(default)]
         tehais: Vec<Vec<String>>,
     },
 
@@ -1239,6 +1241,7 @@ mod tests {
                 honba,
                 kyotaku,
                 oya,
+                scores,
                 tehais,
             } => {
                 assert_eq!(bakaze, Some("E".to_string()));
@@ -1247,6 +1250,7 @@ mod tests {
                 assert_eq!(honba, Some(0));
                 assert_eq!(kyotaku, Some(0));
                 assert_eq!(oya, Some(0));
+                assert_eq!(scores, Some(vec![25000, 25000, 25000, 25000]));
                 assert_eq!(tehais.len(), 4);
                 assert_eq!(tehais[0].len(), 13);
             }
