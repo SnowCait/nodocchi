@@ -417,7 +417,7 @@ where
                         info!(name: DETAIL_EVENT_NAME, reason = ?reason, "ryukyoku");
                     }
                     MjaiEvent::EndKyoku { .. } => {
-                        info!(name: DETAIL_EVENT_NAME, "end_kyoku");
+                        info!("end_kyoku");
                     }
                     MjaiEvent::RequestAction {
                         request_id,
