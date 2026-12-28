@@ -118,7 +118,7 @@ pub fn evaluate_forced_fold(
         return Err(ForcedFoldUnavailable::NoClearThreat);
     }
 
-    let mut evaluation = evaluate_fold_defense(context, legal_actions, &inputs, true);
+    let mut evaluation = evaluate_fold_defense(context, legal_actions, &inputs, &[], true);
     let selection = evaluation
         .selected()
         .ok_or(ForcedFoldUnavailable::NoDefenseSelection)?;

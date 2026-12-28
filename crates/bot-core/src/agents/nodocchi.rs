@@ -683,9 +683,13 @@ impl NodocchiAgent {
                         legal_actions,
                         &discard_selection.iishanten_evaluations,
                     )),
-                    None => {
-                        evaluate_fold_defense(ctx, legal_actions, inputs, diagnostics.is_enabled())
-                    }
+                    None => evaluate_fold_defense(
+                        ctx,
+                        legal_actions,
+                        inputs,
+                        &discard_selection.iishanten_evaluations,
+                        diagnostics.is_enabled(),
+                    ),
                 };
                 diagnostics.collect_fold_defense(ctx, legal_actions, inputs, &evaluation);
                 if let Some(selection) = evaluation.selected() {
@@ -1807,6 +1811,180 @@ mod tests {
         let normal = select_discard_action(&ctx, &actions).unwrap();
         assert_eq!(agent.act(&ctx, &actions), dahai(16));
         assert_ne!(agent.act(&ctx, &actions), normal);
+    }
+
+    fn single_reach_fold_rivers() -> [Vec<u8>; 4] {
+        // #395: 南4局1本場 request 627 の河。
+        [
+            vec![121, 124, 75, 42, 63, 38, 2, 133, 64, 4, 48],
+            vec![39, 105, 109, 11, 132, 104, 116, 110, 54, 125, 34],
+            vec![123, 115, 108, 127, 131, 118, 69, 62, 66, 72],
+            vec![113, 128, 120, 126, 65, 61, 50, 7, 130, 134, 33],
+        ]
+    }
+
+    fn single_reach_fold_fixture(
+        rivers: [Vec<u8>; 4],
+        reached: [bool; 4],
+        passed: [Vec<TileType>; 4],
+    ) -> (GameContext, Vec<LegalAction>) {
+        let hand = [21, 22, 28, 40, 41, 43, 52, 53, 74, 76, 99, 100, 106];
+        let drawn = 49;
+        let actions: Vec<_> = hand.iter().copied().chain([drawn]).map(dahai).collect();
+        let visible = hand
+            .iter()
+            .copied()
+            .chain([drawn, 44])
+            .chain(rivers.iter().flatten().copied())
+            .map(tile)
+            .collect();
+        let ctx = GameContext::from_parts_with_table_state(
+            Some(tile(drawn)),
+            hand.iter().copied().map(tile).collect(),
+            vec![tile(44)],
+            TileType::wind_from_seat_index(1),
+            TileType::wind_from_seat_index(3),
+            visible,
+            Some(2),
+            Some(3),
+            rivers.map(|river| river.into_iter().map(tile).collect()),
+            reached,
+        )
+        .with_post_reach_passed_tiles(passed)
+        .with_table_state_facts(crate::context::TableStateFacts {
+            remaining_tiles: Some(26),
+            honba: Some(1),
+            kyotaku_points: Some(1000),
+            scores: Some([24000, 40900, 18600, 15500]),
+            kyoku: Some(4),
+        });
+        (ctx, actions)
+    }
+
+    fn single_reach_fold_passed() -> [Vec<TileType>; 4] {
+        [
+            vec![
+                tile(132).tile_type(),
+                tile(72).tile_type(),
+                tile(32).tile_type(),
+            ],
+            vec![],
+            vec![],
+            vec![],
+        ]
+    }
+
+    #[test]
+    fn single_reach_fold_preserves_iishanten_with_genbutsu() {
+        // 従来の防御打牌 2p は2向聴に戻るが、4p は現物のまま1向聴を維持する。
+        let rivers = single_reach_fold_rivers();
+        let passed = single_reach_fold_passed();
+        let (ctx, actions) =
+            single_reach_fold_fixture(rivers.clone(), [true, false, false, false], passed.clone());
+        let diagnostic = diagnose_matching_act(&ctx, &actions);
+        let candidates = &diagnostic.normal_discard.as_ref().unwrap().candidates;
+        for (id, expected_shanten) in [(49, 1), (40, 2)] {
+            let discard = tile(id).tile_type();
+            assert!(is_genbutsu_for_all_reached(discard, &ctx));
+            let evaluation = &candidates
+                .iter()
+                .find(|candidate| candidate.evaluation.discard == discard)
+                .unwrap()
+                .evaluation;
+            assert_eq!(evaluation.min_shanten_after_discard(), expected_shanten);
+        }
+        assert_eq!(diagnostic.normal_discard_action, Some(dahai(28)));
+        assert_eq!(
+            diagnostic.push_pull_decision.unwrap().reason,
+            PushPullReason::IishantenAgainstReach
+        );
+        assert_eq!(diagnostic.selected_action, dahai(49));
+        assert_eq!(
+            diagnostic.selected_source,
+            AgentActionSource::DefenseFallback(DefenseFallbackKind::Genbutsu)
+        );
+        assert_eq!(
+            diagnostic
+                .defense
+                .unwrap()
+                .selected
+                .unwrap()
+                .selected_action,
+            "4p"
+        );
+        assert_eq!(
+            select_defense_fallback_action(&ctx, &actions),
+            Some(&actions[3])
+        );
+
+        // 4p が現物でなくなれば従来の2p。河牌を交換して見え枚数は変えない。
+        let mut other_rivers = rivers.clone();
+        other_rivers[0][10] = 105;
+        other_rivers[1][1] = 48;
+        let (ctx, actions) =
+            single_reach_fold_fixture(other_rivers, [true, false, false, false], passed.clone());
+        let diagnostic = diagnose_matching_act(&ctx, &actions);
+        assert_eq!(diagnostic.normal_discard_action, Some(dahai(28)));
+        assert_eq!(diagnostic.selected_action, dahai(40));
+        assert_eq!(
+            diagnostic.push_pull_decision.unwrap().reason,
+            PushPullReason::IishantenAgainstReach
+        );
+
+        // 2人への共通現物が2pと4pでも、一向聴維持の例外は適用しない。
+        let mut multiple_passed = passed;
+        multiple_passed[1] = vec![tile(40).tile_type(), tile(49).tile_type()];
+        let (ctx, actions) =
+            single_reach_fold_fixture(rivers, [true, true, false, false], multiple_passed);
+        let diagnostic = diagnose_matching_act(&ctx, &actions);
+        assert_eq!(diagnostic.selected_action, dahai(40));
+        assert_eq!(
+            diagnostic.push_pull_decision.unwrap().reason,
+            PushPullReason::IishantenAgainstReach
+        );
+    }
+
+    #[test]
+    fn single_reach_fold_prefers_the_best_one_step_genbutsu() {
+        // 元の実戦 fixture の河に6mを置き、4pと6mの両方を現物の一向聴維持候補にする。
+        // 合法打牌の列挙順では6mが先だが、一手評価の良い4pを選ぶ。
+        let mut rivers = single_reach_fold_rivers();
+        rivers[0][0] = 20;
+        let (ctx, actions) = single_reach_fold_fixture(
+            rivers,
+            [true, false, false, false],
+            single_reach_fold_passed(),
+        );
+        let diagnostic = diagnose_matching_act(&ctx, &actions);
+        assert_eq!(
+            diagnostic.push_pull_decision.unwrap().reason,
+            PushPullReason::IishantenAgainstReach
+        );
+        let candidates = &diagnostic.normal_discard.as_ref().unwrap().candidates;
+        let safe_iishanten: Vec<_> = candidates
+            .iter()
+            .map(|candidate| &candidate.evaluation)
+            .filter(|evaluation| {
+                evaluation.min_shanten_after_discard() == 1
+                    && is_genbutsu_for_all_reached(evaluation.discard, &ctx)
+            })
+            .collect();
+        assert_eq!(
+            safe_iishanten
+                .iter()
+                .map(|evaluation| evaluation.discard)
+                .collect::<Vec<_>>(),
+            vec![tile(20).tile_type(), tile(49).tile_type()]
+        );
+        assert!(
+            bot_logic::compare_discard_evaluations(safe_iishanten[1], safe_iishanten[0])
+                .candidate_is_better
+        );
+        assert_eq!(diagnostic.selected_action, dahai(49));
+        assert_eq!(
+            diagnostic.selected_source,
+            AgentActionSource::DefenseFallback(DefenseFallbackKind::Genbutsu)
+        );
     }
 
     #[test]

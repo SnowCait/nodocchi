@@ -101,7 +101,7 @@ fn open_hand_actions() -> Vec<LegalAction> {
 // 確認する共通 helper。rank 1 が同じ選択であることも合わせて確認する。
 fn assert_matches_fold_defense(context: &GameContext, actions: &[LegalAction]) {
     let inputs = push_pull_inputs_from_context(context, actions);
-    let expected = evaluate_fold_defense(context, actions, &inputs, false);
+    let expected = evaluate_fold_defense(context, actions, &inputs, &[], false);
     let expected = expected.selected().expect("既存 Fold defense が打牌を選ぶ");
     let expected_kind = match expected.kind {
         FoldDefenseKind::Reach(kind) => ForcedFoldDefenseKind::Reach(kind),
@@ -302,7 +302,7 @@ fn ranks_candidates_from_the_production_defense_ordering() {
     let reach_actions = fold_actions();
     let reach_inputs = push_pull_inputs_from_context(&reach_context, &reach_actions);
     let FoldDefenseEvaluation::Reach(reach) =
-        evaluate_fold_defense(&reach_context, &reach_actions, &reach_inputs, true)
+        evaluate_fold_defense(&reach_context, &reach_actions, &reach_inputs, &[], true)
     else {
         panic!("リーチ者向け防御へ routing される");
     };
@@ -321,7 +321,7 @@ fn ranks_candidates_from_the_production_defense_ordering() {
     let open_hand_inputs = push_pull_inputs_from_context(&open_hand, &open_hand_dahai);
     let targets = actionable_open_hand_threat_players(&open_hand_inputs.open_hand_threats);
     let FoldDefenseEvaluation::OpenHand(evaluation) =
-        evaluate_fold_defense(&open_hand, &open_hand_dahai, &open_hand_inputs, true)
+        evaluate_fold_defense(&open_hand, &open_hand_dahai, &open_hand_inputs, &[], true)
     else {
         panic!("OpenHand 向け防御へ routing される");
     };
@@ -343,9 +343,13 @@ fn ranks_candidates_from_the_production_defense_ordering() {
         &combined_inputs.player_threats,
         &combined_inputs.open_hand_threats,
     );
-    let FoldDefenseEvaluation::Combined(combined) =
-        evaluate_fold_defense(&combined_context, &combined_actions, &combined_inputs, true)
-    else {
+    let FoldDefenseEvaluation::Combined(combined) = evaluate_fold_defense(
+        &combined_context,
+        &combined_actions,
+        &combined_inputs,
+        &[],
+        true,
+    ) else {
         panic!("複合 threat 向け防御へ routing される");
     };
     let expected: Vec<_> = ordered_combined_defense_candidates(
@@ -439,7 +443,7 @@ fn collects_the_exact_candidate_evidence_after_a_genbutsu() {
     // 共通現物があるので、既存 evaluator は exact model を走らせず即 return できる局面。
     assert!(select_genbutsu_fallback_action(&context, &actions).is_some());
     let FoldDefenseEvaluation::Reach(evaluation) =
-        evaluate_fold_defense(&context, &actions, &inputs, false)
+        evaluate_fold_defense(&context, &actions, &inputs, &[], false)
     else {
         panic!("リーチ者向け防御へ routing される");
     };
@@ -796,7 +800,7 @@ fn assert_open_hand_settles_without_exact_vectors(
 ) {
     let inputs = push_pull_inputs_from_context(context, actions);
     let FoldDefenseEvaluation::OpenHand(production) =
-        evaluate_fold_defense(context, actions, &inputs, true)
+        evaluate_fold_defense(context, actions, &inputs, &[], true)
     else {
         panic!("OpenHand 向け防御へ routing される");
     };
@@ -991,7 +995,7 @@ fn does_not_recollect_the_evidence_when_the_exact_comparison_already_ran() {
     let actions = vec![dahai(0), dahai(4), dahai(8)];
     let inputs = push_pull_inputs_from_context(&context, &actions);
     let FoldDefenseEvaluation::OpenHand(production) =
-        evaluate_fold_defense(&context, &actions, &inputs, true)
+        evaluate_fold_defense(&context, &actions, &inputs, &[], true)
     else {
         panic!("OpenHand 向け防御へ routing される");
     };
@@ -1101,7 +1105,7 @@ fn does_not_change_the_production_defense_ordering() {
 
     let production = |label: &str| {
         let FoldDefenseEvaluation::Reach(evaluation) =
-            evaluate_fold_defense(&context, &actions, &inputs, true)
+            evaluate_fold_defense(&context, &actions, &inputs, &[], true)
         else {
             panic!("リーチ者向け防御へ routing される: {label}");
         };
@@ -1141,7 +1145,7 @@ fn keeps_the_ranking_when_every_tile_kind_is_a_single_copy() {
     let inputs = push_pull_inputs_from_context(&context, &actions);
     let targets = actionable_open_hand_threat_players(&inputs.open_hand_threats);
     let FoldDefenseEvaluation::OpenHand(evaluation) =
-        evaluate_fold_defense(&context, &actions, &inputs, true)
+        evaluate_fold_defense(&context, &actions, &inputs, &[], true)
     else {
         panic!("OpenHand 向け防御へ routing される");
     };
@@ -1197,7 +1201,7 @@ fn applies_the_copies_heuristic_to_the_open_hand_exact_risk_tier() {
     let inputs = push_pull_inputs_from_context(&context, &actions);
     let targets = actionable_open_hand_threat_players(&inputs.open_hand_threats);
     let FoldDefenseEvaluation::OpenHand(evaluation) =
-        evaluate_fold_defense(&context, &actions, &inputs, true)
+        evaluate_fold_defense(&context, &actions, &inputs, &[], true)
     else {
         panic!("OpenHand 向け防御へ routing される");
     };

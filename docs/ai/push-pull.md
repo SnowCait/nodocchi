@@ -230,6 +230,10 @@ ExpectedSelfTsumoValue の条件を先に評価するので、両方を満たす
 
 単独リーチの場合はそのリーチ者への現物が根拠です。exact R/T が0と表示されても、それだけでは hard-safe とみなしません。リーチ者2人以上の Riichi threat と Combined threat の一向聴は一律 `Fold` です ([複数リーチの一向聴](#複数リーチの一向聴) / [Combined threat の一向聴](#combined-threat-の一向聴))。二向聴は下の [二向聴の選択打牌 hard-safe 例外](#二向聴の選択打牌-hard-safe-例外) を参照してください。
 
+## 単独リーチの一向聴 Fold 時の現物維持
+
+通常打牌後がちょうど一向聴で、Combined threat ではない単独リーチに対して Fold になった場合は、合法な現物の一向聴維持候補を従来の防御 fallback より優先します。現物判定と通常打牌選択で評価済みの候補を再利用し、複数候補は既存の1手比較順で選びます。該当候補がなければ従来どおりです。Push/Fold の reason・閾値、通常打牌、他の向聴や threat の方針は変えません。exact R/T=0 の非現物は対象外です。
+
 ## 副露脅威単独の一向聴における exact R/T と安全な代替打牌
 
 通常打牌後がちょうど一向聴で、他家リーチがなく actionable OpenHandThreat のみが存在し、既存条件では Fold になるときだけ、既存 OpenHand 防御の conditional-tenpai exact model を評価します。
