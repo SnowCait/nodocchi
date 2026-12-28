@@ -248,6 +248,16 @@ pub(crate) fn sent_action_log_fields(action: &MjaiAction) -> SentActionLogFields
     }
 }
 
+fn log_start_game(actor: u8, game_uuid: Option<&str>, exit_condition: ClientExitCondition) {
+    if exit_condition == ClientExitCondition::EndGame
+        && let Some(game_uuid) = game_uuid.filter(|id| crate::session::valid_game_uuid(id))
+    {
+        info!(actor, replay_url = %format_args!("https://riichi.dev/games/{game_uuid}"), "start_game");
+    } else {
+        info!(actor, "start_game");
+    }
+}
+
 /// WebSocket へ送った payload そのものを `action sent` INFO へ1件だけ記録する。
 ///
 /// INFO 無効時は診断値を一切構築しないよう `enabled!` で先に打ち切る。`enabled!` と `info!` は
@@ -347,8 +357,8 @@ where
                 );
                 state.on_event(&event);
                 match event {
-                    MjaiEvent::StartGame { id, .. } => {
-                        info!(actor = id, "start_game");
+                    MjaiEvent::StartGame { id, game_uuid } => {
+                        log_start_game(id, game_uuid.as_deref(), exit_condition);
                     }
                     MjaiEvent::StartKyoku {
                         kyoku, honba, oya, ..
@@ -694,6 +704,33 @@ mod tests {
             pai: "E".to_string(),
             consumed: vec!["E".to_string(), "E".to_string()],
         }
+    }
+
+    #[test]
+    fn start_game_logs_public_replay_url_only_for_ranked_with_valid_uuid() {
+        const GAME: &str = "3f2a9c1e-5b7d-4e8a-9c16-0d2f4a6b8c1e";
+        let contents = crate::logging::capture_investigation_log("start-game-replay", || {
+            log_start_game(0, Some(GAME), ClientExitCondition::EndGame);
+            log_start_game(1, None, ClientExitCondition::EndGame);
+            log_start_game(2, Some("invalid"), ClientExitCondition::EndGame);
+            log_start_game(3, Some(GAME), ClientExitCondition::ValidationResult);
+        });
+        let lines: Vec<_> = contents.lines().collect();
+        assert_eq!(lines.len(), 4, "{contents}");
+        for (actor, line) in lines.iter().enumerate() {
+            assert!(
+                line.contains("start_game") && line.contains(&format!("actor={actor}")),
+                "{line}"
+            );
+        }
+        assert!(
+            lines[0].contains(&format!("replay_url=https://riichi.dev/games/{GAME}")),
+            "{contents}"
+        );
+        assert!(
+            lines[1..].iter().all(|line| !line.contains("replay_url=")),
+            "{contents}"
+        );
     }
 
     #[test]

@@ -74,7 +74,7 @@ impl GameOutput {
     }
 }
 
-fn valid_game_uuid(id: &str) -> bool {
+pub(crate) fn valid_game_uuid(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 36
         && bytes.iter().enumerate().all(|(i, byte)| {
