@@ -435,9 +435,9 @@
 //! なので本番の鳴き後打牌選択が選ぶ候補の向聴数もこの値になる。
 //!
 //! 並列度の解決は既存の [`available_parallelism`] をそのまま使い、この層で新しい parallelism
-//! policy を持たない。並列度 1 の runtime では必ず従来の逐次経路へ落ちる。Call 側の候補単位
-//! 並列評価 ([`crate::discard_selection`]) はそのままで、その外側に足すのは Pass の1 thread
-//! だけになる。
+//! policy を持たない。並列度 1 の runtime では必ず従来の逐次経路へ落ちる。2→1 の鳴き候補は
+//! 内部で逐次評価するため、Pass 用の1 thread を除いた並列度の範囲で候補同士も重ねられる。
+//! それ以外の候補と鳴き後打牌選択の既存の並列化 ([`crate::discard_selection`]) は変えない。
 
 use std::time::{Duration, Instant};
 
@@ -977,14 +977,14 @@ pub(crate) fn evaluate_call_decision(
 
 /// Call 側の候補評価と Pass 側の継続評価を並べる順。
 ///
-/// 変わるのは2つの独立した評価を重ねるかどうかだけで、探索の深度も探索内 memo も comparator も
+/// 変わるのは独立した評価を重ねるかどうかだけで、探索の深度も探索内 memo も comparator も
 /// 候補の順も tie-break も変わらない。`Sequential` は重ねる前の production そのもので、比較の
 /// baseline として残す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallPassEvaluationOrder {
     /// Call 側の候補評価をすべて終えてから Pass 側を評価する。
     Sequential,
-    /// Pass 側が必要なことが安価な事前判定で分かる局面では、Call 側と別 thread で重ねる。
+    /// 必要な Pass と Call を重ね、独立した2→1 Call 候補も利用可能な並列度の範囲で重ねる。
     Overlapped,
 }
 
@@ -1289,10 +1289,14 @@ fn evaluate_prepared_call_candidates(
     order: CallPassEvaluationOrder,
     timing: &mut CallDecisionTimer,
 ) -> Vec<PassSelfTsumoContinuation> {
-    let overlaps = order != CallPassEvaluationOrder::Sequential && call_pass_overlap_is_available();
+    let workers = if order == CallPassEvaluationOrder::Sequential {
+        1
+    } else {
+        available_parallelism()
+    };
     let kinds = pass_continuations_required(ctx, slots);
-    if !overlaps || kinds.is_empty() {
-        evaluate_call_candidate_group(ctx, slots, collect_observations, timing);
+    if workers == 1 || kinds.is_empty() {
+        evaluate_call_candidate_group(ctx, slots, collect_observations, workers, timing);
         return Vec::new();
     }
 
@@ -1312,7 +1316,7 @@ fn evaluate_prepared_call_candidates(
                 })
                 .collect::<Vec<_>>()
         });
-        evaluate_call_candidate_group(ctx, slots, collect_observations, timing);
+        evaluate_call_candidate_group(ctx, slots, collect_observations, workers - 1, timing);
         worker
             .join()
             .expect("Pass の継続評価 thread は panic しない")
@@ -1353,30 +1357,77 @@ fn pass_self_tsumo_continuation_value(
     }
 }
 
-// Call 側の deep 評価 group。候補は合法 action の列挙順で順に評価する。
+// Call 側の deep 評価 group。2→1 候補だけは鳴き後打牌選択も逐次なので、独立した
+// 候補評価を重ねられる。他の候補は従来の経路 (内部の並列評価を含む) で処理する。
+// slot に直接結果を戻すため、終了順で候補順や tie-break が変わることはない。
 fn evaluate_call_candidate_group(
     ctx: &GameContext,
     slots: &mut [CallCandidateSlot],
     collect_observations: bool,
+    workers: usize,
     timing: &mut CallDecisionTimer,
 ) {
-    for slot in slots {
-        let mut candidate_timing = timing.candidate_timer();
-        let reason = evaluate_prepared_call_candidate(
-            ctx,
-            &slot.preparation,
-            collect_observations,
-            &mut slot.candidate,
-            &mut slot.post_call_iishanten_forward_metrics,
-            &mut candidate_timing,
-        );
-        let Some(reason) = reason else {
-            continue;
-        };
-        slot.elapsed = slot.elapsed.merged(candidate_timing.finish());
-        slot.candidate.eligible = reason == CallDecisionReason::EligibleTenpai;
-        slot.candidate.reason = reason;
+    let parallel_count = slots
+        .iter()
+        .filter(|slot| slot.preparation.reaches_iishanten_after_call())
+        .count();
+    if workers == 1 || parallel_count < 2 {
+        for slot in slots {
+            evaluate_call_candidate_slot(ctx, slot, collect_observations, timing.candidate_timer());
+        }
+        return;
     }
+
+    let mut parallel = Vec::with_capacity(parallel_count);
+    for slot in slots {
+        if slot.preparation.reaches_iishanten_after_call() {
+            parallel.push(slot);
+        } else {
+            evaluate_call_candidate_slot(ctx, slot, collect_observations, timing.candidate_timer());
+        }
+    }
+
+    // Pass の worker は呼び出し元で予約済み。残りの worker 数を超えて候補を同時に評価しない。
+    let measured = timing.is_armed();
+    for batch in parallel.chunks_mut(workers) {
+        let (first, rest) = batch.split_first_mut().expect("nonempty batch");
+        std::thread::scope(|scope| {
+            let evaluate = |slot: &mut CallCandidateSlot| {
+                let candidate_timing = if measured {
+                    CallCandidateTimer::started()
+                } else {
+                    CallCandidateTimer::disabled()
+                };
+                evaluate_call_candidate_slot(ctx, slot, collect_observations, candidate_timing);
+            };
+            for slot in rest {
+                scope.spawn(move || evaluate(slot));
+            }
+            evaluate(first);
+        });
+    }
+}
+
+fn evaluate_call_candidate_slot(
+    ctx: &GameContext,
+    slot: &mut CallCandidateSlot,
+    collect_observations: bool,
+    mut candidate_timing: CallCandidateTimer,
+) {
+    let reason = evaluate_prepared_call_candidate(
+        ctx,
+        &slot.preparation,
+        collect_observations,
+        &mut slot.candidate,
+        &mut slot.post_call_iishanten_forward_metrics,
+        &mut candidate_timing,
+    );
+    let Some(reason) = reason else {
+        return;
+    };
+    slot.elapsed = slot.elapsed.merged(candidate_timing.finish());
+    slot.candidate.eligible = reason == CallDecisionReason::EligibleTenpai;
+    slot.candidate.reason = reason;
 }
 
 // 候補1件ずつの実測を、合法 action の列挙順で計上する。
@@ -1432,14 +1483,6 @@ fn pass_continuations_required(
     .filter(|(_, required)| any(*required))
     .map(|(kind, _)| kind)
     .collect()
-}
-
-/// Call 側の deep 評価と Pass 側の継続評価を別 thread へ重ねられる runtime か。
-///
-/// 並列度の判断は既存の [`available_parallelism`] をそのまま使い、鳴き判断側で新しい
-/// parallelism policy を持たない。分ける相手がいない並列度 1 の環境では従来の逐次経路へ落ちる。
-fn call_pass_overlap_is_available() -> bool {
-    available_parallelism() > 1
 }
 
 fn new_call_candidate(action: &LegalAction, kind: CallKind) -> CallCandidateDiagnostic {
@@ -5800,6 +5843,76 @@ mod tests {
     }
 
     #[test]
+    fn parallel_two_shanten_call_candidates_preserve_values_order_and_reuse() {
+        // 既存2副露 + 9m 67p 2356s。4s に対する3通りのチーはいずれも2→1。
+        // concealed hand を小さくし、評価順の比較に必要な探索だけを行う。
+        let ctx = valued_two_shanten_reaction_context(
+            &[32, 56, 60, 76, 80, 88, 92],
+            84,
+            Some(1),
+            Some(12),
+        );
+        let actions = [
+            chi_action(84, &[76, 80]),
+            chi_action(84, &[80, 88]),
+            chi_action(84, &[88, 92]),
+            chi_action(84, &[76, 80]),
+            LegalAction::None,
+        ];
+        let evaluate = |workers| {
+            let mut timing = CallDecisionTimer::armed();
+            let mut slots = prepare_call_candidates(&ctx, &actions, &mut timing);
+            assert_eq!(
+                slots
+                    .iter()
+                    .filter(|slot| slot.preparation.reaches_iishanten_after_call())
+                    .count(),
+                3
+            );
+            evaluate_call_candidate_group(&ctx, &mut slots, false, workers, &mut timing);
+            record_call_candidate_timings(&slots, &mut timing);
+            let (_, durations) = timing.finish();
+            assert_eq!(durations.len(), 4);
+            assert!(durations[3].reused);
+            assert_eq!(durations[3].elapsed, Duration::ZERO);
+            assert!(
+                durations[..3]
+                    .iter()
+                    .all(|duration| !duration.reused && duration.elapsed > Duration::ZERO)
+            );
+            let (candidates, states) = into_call_candidates(slots);
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|candidate| &candidate.action)
+                    .collect::<Vec<_>>(),
+                actions[..4].iter().collect::<Vec<_>>()
+            );
+            assert!(
+                candidates
+                    .iter()
+                    .all(|candidate| candidate.two_shanten_self_tsumo.is_some())
+            );
+            let metrics = states
+                .into_iter()
+                .map(|state| match state {
+                    PostCallState::Evaluated {
+                        iishanten_forward_metrics,
+                        ..
+                    } => iishanten_forward_metrics,
+                    PostCallState::Reused(_) => None,
+                })
+                .collect::<Vec<_>>();
+            (candidates, metrics)
+        };
+
+        let sequential = evaluate(1);
+        // 2 workers では3候補が2 batch になり、4 workers では1 batch になる。
+        assert_eq!(sequential, evaluate(2));
+        assert_eq!(sequential, evaluate(4));
+    }
+
+    #[test]
     fn the_overlapped_call_pass_evaluation_is_bit_exact_with_the_sequential_one() {
         // 比べるのは判断そのもの。採用 action・理由・候補ごとの Call / Pass
         // ExpectedSelfTsumoValue・比較結果・鳴き後の選択打牌・診断がすべて一致する。
@@ -6153,7 +6266,7 @@ mod tests {
     fn the_pass_continuation_overlaps_the_call_candidate_group() {
         // 重ねられる runtime では、Call 側の候補評価と Pass 側の継続評価の合計が鳴き判断全体の
         // 壁時計を超える。どちらも実際に走った時間で、待ち時間は含まない。
-        if !call_pass_overlap_is_available() {
+        if available_parallelism() <= 1 {
             return;
         }
 
@@ -6196,7 +6309,7 @@ mod tests {
     fn the_two_shanten_pass_full_overlaps_the_call_candidate_group() {
         // 2向聴 Pass Full も1向聴 Pass と同じ経路で Call 側の deep 評価と重なる。内訳は
         // どちらも実際に走った時間で、join の待ち時間は含まない。
-        if !call_pass_overlap_is_available() {
+        if available_parallelism() <= 1 {
             return;
         }
 
@@ -6934,7 +7047,7 @@ mod tests {
     ) -> (Vec<CallCandidateDiagnostic>, Vec<PostCallState>) {
         let mut timing = CallDecisionTimer::disabled();
         let mut slots = prepare_call_candidates(ctx, std::slice::from_ref(action), &mut timing);
-        evaluate_call_candidate_group(ctx, &mut slots, false, &mut timing);
+        evaluate_call_candidate_group(ctx, &mut slots, false, 1, &mut timing);
         into_call_candidates(slots)
     }
 
@@ -7247,7 +7360,7 @@ mod tests {
     ) -> (Vec<CallCandidateDiagnostic>, Vec<PostCallState>) {
         let mut timing = CallDecisionTimer::disabled();
         let mut slots = prepare_call_candidates(ctx, actions, &mut timing);
-        evaluate_call_candidate_group(ctx, &mut slots, false, &mut timing);
+        evaluate_call_candidate_group(ctx, &mut slots, false, 1, &mut timing);
         into_call_candidates(slots)
     }
 
