@@ -3,7 +3,7 @@
 `riichilab-client` で RiichiLab に接続します。
 
 ```text
-usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-dir <PATH>] [--capture]
+usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|menzen] [--log-dir <PATH>] [--capture] [--repeat <N> (ranked only)]
 ```
 
 ## 接続モード
@@ -14,6 +14,17 @@ usage: riichilab-client [validate|ranked] [--agent normal|tsumogiri|nodocchi|men
 cargo run -p riichilab-client --bin riichilab-client -- validate
 cargo run -p riichilab-client --bin riichilab-client -- ranked
 ```
+
+## ランク戦の連戦
+
+`ranked --repeat <N>` を指定すると、1プロセスで合計 N 対局を順番に実行します。N は1以上の整数で、未指定なら従来どおり1対局です。有効なのは ranked モードのみです。
+
+```bash
+cargo run --release -p riichilab-client --bin riichilab-client -- \
+  ranked --agent nodocchi --log-dir logs/riichilab --capture --repeat 10
+```
+
+各対局の開始時に現在の対局番号と総回数を表示します。`end_game` を受信した場合のみ接続を終了して次の対局に進みます。途中切断や接続エラーが発生した場合は連戦を停止し、自動でリトライしません。`end_game` を受信せず接続が正常終了した場合も、`--repeat` 指定時は完了済み対局数と指定対局数を示して非ゼロの終了コードを返します。未指定時と validation の終了動作は従来どおりです。対局状態・ログ・capture は対局ごとに独立しています。
 
 ## Agent の指定
 

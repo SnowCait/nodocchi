@@ -18,7 +18,7 @@ pub use capture::{
 };
 pub use cli::{CliArgs, CliError, ConnectionMode, USAGE};
 pub use client::{
-    ClientError, ClientExitCondition, build_response_for_request,
+    ClientError, ClientExitCondition, ClientSessionOutcome, build_response_for_request,
     build_response_for_request_with_context, run_riichilab_client,
 };
 pub use config::{ClientConfig, ConfigError};
