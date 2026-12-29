@@ -3246,6 +3246,9 @@ mod tests {
         visible.push(tile(target));
         visible.extend(melds.iter().flat_map(|meld| meld.tiles().iter().copied()));
 
+        let mut discards = [vec![], vec![], vec![], vec![]];
+        discards[usize::from(source.unwrap_or(1))].push(tile(target));
+
         GameContext::from_parts_with_melds(
             None,
             hand_tiles,
@@ -3255,7 +3258,7 @@ mod tests {
             visible,
             Some(0),
             Some(0),
-            [vec![], vec![tile(target)], vec![], vec![]],
+            discards,
             [false; 4],
             [melds, vec![], vec![], vec![]],
         )
@@ -5849,7 +5852,7 @@ mod tests {
         let ctx = valued_two_shanten_reaction_context(
             &[32, 56, 60, 76, 80, 88, 92],
             84,
-            Some(1),
+            Some(3),
             Some(12),
         );
         let actions = [
@@ -5868,6 +5871,10 @@ mod tests {
                     .filter(|slot| slot.preparation.reaches_iishanten_after_call())
                     .count(),
                 3
+            );
+            assert_eq!(
+                pass_continuations_required(&ctx, &slots),
+                vec![PassSelfTsumoContinuationKind::TwoShanten]
             );
             evaluate_call_candidate_group(&ctx, &mut slots, false, workers, &mut timing);
             record_call_candidate_timings(&slots, &mut timing);
@@ -5910,6 +5917,47 @@ mod tests {
         // 2 workers では3候補が2 batch になり、4 workers では1 batch になる。
         assert_eq!(sequential, evaluate(2));
         assert_eq!(sequential, evaluate(4));
+
+        // 本番経路では Pass 用に1 worker を予約するため、候補間の並列化には3以上必要。
+        // 低並列度の環境では上の強制 worker 数での検証だけを行い、fallback を並列経路とみなさない。
+        let workers = available_parallelism();
+        if workers < 3 {
+            eprintln!("Skipped production parallel comparison: available_parallelism={workers}");
+            return;
+        }
+        eprintln!("Production parallel comparison: available_parallelism={workers}");
+        let sequential = evaluate_call_decision_with_order(
+            &ctx,
+            &actions,
+            false,
+            CallPassEvaluationOrder::Sequential,
+            &mut CallDecisionTimer::disabled(),
+        )
+        .expect("evaluated");
+        let production =
+            evaluate_call_decision(&ctx, &actions, false, &mut CallDecisionTimer::disabled())
+                .expect("evaluated");
+
+        // 値が unknown で比較を行わなかった候補だけの一致や、押し引き未評価の一致では不十分。
+        for candidate in &production.candidates {
+            let comparison = candidate.two_shanten_self_tsumo.expect("2→1 comparison");
+            assert_eq!(
+                comparison.pass_evaluation,
+                CallTwoShantenPassEvaluation::Full
+            );
+            assert!(comparison.call_expected_self_tsumo_value.is_some());
+            assert!(comparison.pass_expected_self_tsumo_value.is_some());
+            assert_ne!(comparison.comparison, CallIishantenComparison::Unknown);
+        }
+        assert!(
+            production
+                .candidates
+                .iter()
+                .any(|candidate| candidate.post_call_push_pull.is_some())
+        );
+        assert!(production.selected.is_some());
+        // Pass 値、候補別比較・押し引き、鳴いた後の打牌、理由と最終選択もすべて一致する。
+        assert_eq!(sequential, production);
     }
 
     #[test]
