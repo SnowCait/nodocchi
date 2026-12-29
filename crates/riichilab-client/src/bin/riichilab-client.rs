@@ -6,7 +6,7 @@ use riichilab_client::{
     CliArgs, ClientConfig, ClientError, ClientExitCondition, ClientSessionOutcome, ConnectionMode,
     USAGE, install_default_crypto_provider, logging, run_riichilab_client,
 };
-use tracing::{info, warn};
+use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -78,10 +78,10 @@ async fn run_sessions(
         .await?;
         if outcome == ClientSessionOutcome::Incomplete {
             if args.repeat.is_some() {
-                warn!(
-                    completed = game - 1,
-                    total, "ranked session ended before end_game; stopping"
-                );
+                return Err(ClientError::IncompleteRankedSessions {
+                    completed: game - 1,
+                    total,
+                });
             }
             break;
         }
@@ -107,23 +107,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ranked_repeat_reconnects_only_after_end_game_and_keeps_outputs_separate() {
+    async fn run_sessions_respects_completion_and_keeps_outputs_separate() {
         use SessionEnd::*;
 
         let base = std::env::temp_dir().join(format!("riichilab-repeat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let logging = logging::init(true);
 
-        for (name, repeat, ends) in [
-            ("default", None, vec![Complete]),
-            ("single", Some("1"), vec![Complete]),
-            ("multiple", Some("3"), vec![Complete, Complete, Complete]),
-            ("closed", Some("3"), vec![Complete, Close]),
-            ("reset", Some("3"), vec![Complete, Reset]),
+        for (name, mode, repeat, ends, expected_incomplete) in [
+            ("default", "ranked", None, vec![Complete], None),
+            ("default-closed", "ranked", None, vec![Close], None),
+            ("validate-closed", "validate", None, vec![Close], None),
+            ("single", "ranked", Some("1"), vec![Complete], None),
+            (
+                "single-closed",
+                "ranked",
+                Some("1"),
+                vec![Close],
+                Some((0, 1)),
+            ),
+            (
+                "multiple",
+                "ranked",
+                Some("3"),
+                vec![Complete, Complete, Complete],
+                None,
+            ),
+            (
+                "closed",
+                "ranked",
+                Some("3"),
+                vec![Complete, Close],
+                Some((1, 3)),
+            ),
+            ("reset", "ranked", Some("3"), vec![Complete, Reset], None),
         ] {
             let directory = base.join(name);
             let mut argv = vec![
-                "ranked".to_string(),
+                mode.to_string(),
                 "--log-dir".to_string(),
                 directory.to_str().unwrap().to_string(),
                 "--capture".to_string(),
@@ -174,7 +195,22 @@ mod tests {
             });
 
             let result = run_sessions(&args, config, AgentKind::Normal, logging.clone()).await;
-            assert_eq!(result.is_err(), ends.last() == Some(&Reset), "{name}");
+            if let Some((expected_completed, expected_total)) = expected_incomplete {
+                match result {
+                    Err(ClientError::IncompleteRankedSessions { completed, total }) => {
+                        assert_eq!(
+                            (completed, total),
+                            (expected_completed, expected_total),
+                            "{name}"
+                        );
+                    }
+                    other => panic!("{name}: expected incomplete ranked sessions, got {other:?}"),
+                }
+            } else if ends.last() == Some(&Reset) {
+                assert!(matches!(result, Err(ClientError::WebSocket(_))), "{name}");
+            } else {
+                assert!(result.is_ok(), "{name}: {result:?}");
+            }
             assert_eq!(accepted.load(Ordering::Relaxed), games.len(), "{name}");
             server.await.unwrap();
 

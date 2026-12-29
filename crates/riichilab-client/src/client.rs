@@ -32,6 +32,8 @@ pub enum ClientError {
     WebSocket(#[from] WsError),
     #[error("failed to serialize response: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error("ranked session ended before end_game: completed {completed} of {total} games")]
+    IncompleteRankedSessions { completed: usize, total: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

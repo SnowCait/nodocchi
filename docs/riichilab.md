@@ -24,7 +24,7 @@ cargo run --release -p riichilab-client --bin riichilab-client -- \
   ranked --agent nodocchi --log-dir logs/riichilab --capture --repeat 10
 ```
 
-各対局の開始時に現在の対局番号と総回数を表示します。`end_game` を受信した場合のみ接続を終了して次の対局に進みます。途中切断や接続エラーが発生した場合は連戦を停止し、自動でリトライしません。対局状態・ログ・capture は対局ごとに独立しています。
+各対局の開始時に現在の対局番号と総回数を表示します。`end_game` を受信した場合のみ接続を終了して次の対局に進みます。途中切断や接続エラーが発生した場合は連戦を停止し、自動でリトライしません。`end_game` を受信せず接続が正常終了した場合も、`--repeat` 指定時は完了済み対局数と指定対局数を示して非ゼロの終了コードを返します。未指定時と validation の終了動作は従来どおりです。対局状態・ログ・capture は対局ごとに独立しています。
 
 ## Agent の指定
 
