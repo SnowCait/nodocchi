@@ -44,15 +44,14 @@ impl DecisionPhaseDurations {
 /// 合計は `DecisionPhaseDurations::early` を超えない。合法な Chi / Pon が1件も無く候補評価を
 /// 通らなかった局面では、すべて `Duration::ZERO` のままになる。
 ///
-/// `total` は壁時計で、内訳はそれぞれの処理が実際に走っていた時間。Call 側の候補評価と Pass
-/// 側の継続評価を別 thread で重ねた局面では、内訳の合計が `total` を超える。これは既存の
-/// 候補単位の並列評価と同じ semantics で、重ねた分だけ壁時計が内訳より短くなる。
+/// `total` は壁時計で、内訳はそれぞれの処理が実際に走っていた時間。Call 側の候補同士や
+/// Pass 側の継続評価を別 thread で重ねた局面では、内訳の合計が `total` を超え得る。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CallDecisionDurations {
     /// 鳴き判断全体の壁時計。最初の候補評価から最終候補の選択まで。
     pub total: Duration,
     /// 実際に評価した鳴き候補の合計。semantic に同一で結果を再利用した候補は評価を行わない
-    /// ので含まない。
+    /// ので含まない。候補同士を並列評価すると、この合計だけでも `total` を超え得る。
     pub candidates: Duration,
     /// 1向聴 Call / Pass 比較のために1回だけ評価する Pass 側の ExpectedSelfTsumoValue。
     /// 比較が発火しなかった局面では `Duration::ZERO` のままになる。Call 側と重ねて評価した
@@ -72,7 +71,7 @@ pub struct CallDecisionDurations {
 impl CallDecisionDurations {
     /// 候補評価と Pass 評価を除いた残りの鳴き policy 処理。
     ///
-    /// Call / Pass を重ねた局面では内訳の合計が壁時計を超えるため、`Duration::ZERO` になる。
+    /// 候補や Call / Pass の並列評価による内訳の合計が壁時計を超える場合は `Duration::ZERO`。
     pub fn remaining(&self) -> Duration {
         self.total.saturating_sub(
             self.candidates
