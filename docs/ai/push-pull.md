@@ -261,6 +261,8 @@ actionable OpenHandThreat に分類されていることは要求しますが、
 
 この判断には選択打牌が必要です。ただし最善向聴 cohort に hard-safe な候補が1件もなければ選ばれる打牌も hard-safe になり得ないので、その局面は [通常打牌選択より前の確定 Fold](#通常打牌選択より前の確定-fold) のまま降ります。通常打牌選択まで進むのは cohort に hard-safe な候補がある局面だけで、その場合も押すかどうかは実際に選ばれた打牌の hard-safe fact だけで決まります。
 
+副露脅威単独で通常打牌後が二向聴のまま `Fold` になった場合、従来の防御 fallback が全 actionable target への hard-safe な打牌で向聴を戻すときだけ、全対象に hard-safe な二向聴維持候補を優先します。候補は通常打牌選択の計算済み1手評価を再利用し、既存の1手比較順で選びます。従来の防御打牌が二向聴を維持できる場合や維持候補がない場合は従来どおりです。押し引き mode・reason、exact R/T による例外、他の向聴・threat の方針は変えません。
+
 ## 攻撃継続時の確定打点
 
 打牌後がテンパイで恒常フリテンでない場合、攻撃を継続したときの打点を簡易 proxy ではなく確定した支払点として求めます。点数計算そのものは [手牌評価](hand-value.md) の既存 layer に任せ、押し引き側は「どの和了状況で評価するか」と「待ちごとの結果をどう1つの値へ畳むか」だけを決めます。
@@ -343,7 +345,7 @@ fixed meld のドラ・赤ドラ・役牌の判定は threat 側と同じ `meld_
 
 ## 通常打牌選択より前の確定 Fold
 
-`Fold` は防御 fallback を通常打牌より優先するので、防御 fallback が action を選べる限り、最終 action は通常打牌選択の結果に依存しません。二向聴以上の `Fold` は 2向聴 ExpectedSelfTsumoValue も受け入れも見ないため、通常打牌選択を先に行っても最終 action には使いません。ただし actionable OpenHandThreat 単独のちょうど二向聴は、選択打牌が hard-safe かで `Push` / `Fold` が変わるので、下の cheap gate で `Push` になり得ないと確定できた場合だけ対象にします。
+`Fold` は防御 fallback を通常打牌より優先します。安全な向聴維持候補を優先する例外を除き、防御 fallback が action を選べる限り、最終 action は通常打牌選択の結果に依存しません。二向聴以上の `Fold` は 2向聴 ExpectedSelfTsumoValue を使いません。ただし actionable OpenHandThreat 単独のちょうど二向聴は、選択打牌が hard-safe かで `Push` / `Fold` が変わり、Fold 時も安全な二向聴維持候補を使うため、下の cheap gate で `Push` になり得ないと確定できた場合だけ対象にします。
 
 そこで production の `act()` は、次の3つを通常打牌選択より前に確認できた場合だけ、通常打牌選択そのものを省略します。
 

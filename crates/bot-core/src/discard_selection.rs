@@ -107,11 +107,11 @@ pub(crate) struct DiscardActionSelection {
     /// 値は既存 [`decide_permanent_furiten_reach_timing`] の結論そのもので、この field のために
     /// timing policy を複製しない。
     pub tenpai_reach_timing: Option<ReachTimingDiagnostic>,
-    /// 通常打牌後が1向聴の場合に、通常打牌選択で既に求めた合法な1向聴維持候補の1手評価。
+    /// 通常打牌後が1・2向聴の場合に、通常打牌選択で既に求めた合法な同向聴維持候補の1手評価。
     ///
     /// 元の候補順を保ち、別の安全候補集合に絞って既存の1手比較で選ぶために再利用する。
     /// 通常打牌の選択そのものには影響しない。
-    pub iishanten_evaluations: Vec<DiscardEvaluation>,
+    pub best_shanten_evaluations: Vec<DiscardEvaluation>,
     /// StableOrder の直前まで攻撃評価が完全同値で、horizon ごとの値も確定した合法牌種 (元の候補順)。
     /// 押し引き判定後の単独リーチ一向聴 Push の safety tie-break にのみ利用する。
     pub iishanten_stable_order_tied_discards: Vec<TileType>,
@@ -119,8 +119,9 @@ pub(crate) struct DiscardActionSelection {
 
 impl DiscardActionSelection {
     pub(crate) fn iishanten_discards(&self) -> TileTypeSet {
-        self.iishanten_evaluations
+        self.best_shanten_evaluations
             .iter()
+            .filter(|evaluation| evaluation.min_shanten_after_discard() == 1)
             .map(|evaluation| evaluation.discard)
             .collect()
     }
@@ -140,7 +141,7 @@ impl DiscardActionSelection {
             tenpai_offense_value: None,
             damaten_value: None,
             tenpai_reach_timing: None,
-            iishanten_evaluations: Vec::new(),
+            best_shanten_evaluations: Vec::new(),
             iishanten_stable_order_tied_discards: Vec::new(),
         }
     }
@@ -1071,19 +1072,19 @@ fn selection_from_legal_evaluations(
         )
     });
     let selected_tenpai = selected.and_then(|index| current_tenpai.get(index));
-    let iishanten_evaluations = if evaluation
+    let best_shanten_evaluations = evaluation
         .as_ref()
-        .is_some_and(|evaluation| evaluation.min_shanten_after_discard() == 1)
-    {
-        legal
-            .evaluations
-            .iter()
-            .filter(|evaluation| evaluation.min_shanten_after_discard() == 1)
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
+        .map(DiscardEvaluation::min_shanten_after_discard)
+        .filter(|shanten| matches!(shanten, 1 | 2))
+        .map(|shanten| {
+            legal
+                .evaluations
+                .iter()
+                .filter(|evaluation| evaluation.min_shanten_after_discard() == shanten)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
 
     DiscardActionSelection {
         evaluation,
@@ -1099,7 +1100,7 @@ fn selection_from_legal_evaluations(
         // 候補比較が使った timing をそのまま転記する。後段のリーチ判断は同じ候補について
         // 継続評価をやり直さない。
         tenpai_reach_timing: selected_tenpai.and_then(|value| value.continuation_timing),
-        iishanten_evaluations,
+        best_shanten_evaluations,
         iishanten_stable_order_tied_discards: tied_indices
             .into_iter()
             .map(|index| legal.evaluations[index].discard)
@@ -3488,7 +3489,7 @@ pub(crate) mod tests {
             .collect();
         assert!(candidates.len() >= 2);
         let selection = select_discard_action_with_evaluation(&context, &actions);
-        assert_eq!(selection.iishanten_evaluations, candidates);
+        assert_eq!(selection.best_shanten_evaluations, candidates);
         assert_eq!(selection.iishanten_discards(), legal.iishanten_discards());
 
         // どの安全候補集合に絞っても、前方評価なしの従来 selector と同じ候補を選ぶ。
@@ -3504,7 +3505,7 @@ pub(crate) mod tests {
             assert_eq!(
                 select_best_one_step_evaluation(
                     selection
-                        .iishanten_evaluations
+                        .best_shanten_evaluations
                         .iter()
                         .filter(|evaluation| allowed.contains(evaluation.discard))
                 ),
@@ -3527,7 +3528,7 @@ pub(crate) mod tests {
             tenpai_offense_value: None,
             damaten_value: None,
             tenpai_reach_timing: None,
-            iishanten_evaluations: Vec::new(),
+            best_shanten_evaluations: Vec::new(),
             iishanten_stable_order_tied_discards: Vec::new(),
         };
 

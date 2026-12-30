@@ -681,13 +681,13 @@ impl NodocchiAgent {
                     Some(safety) => FoldDefenseEvaluation::OpenHand(safety.evaluate_defense(
                         ctx,
                         legal_actions,
-                        &discard_selection.iishanten_evaluations,
+                        &discard_selection.best_shanten_evaluations,
                     )),
                     None => evaluate_fold_defense(
                         ctx,
                         legal_actions,
                         inputs,
-                        &discard_selection.iishanten_evaluations,
+                        &discard_selection.best_shanten_evaluations,
                         diagnostics.is_enabled(),
                     ),
                 };
@@ -3015,6 +3015,66 @@ mod tests {
         let timed = NodocchiAgent.act_with_phase_timing(&ctx, &actions);
         assert_eq!(timed.action, decision.action);
         assert!(timed.two_shanten_self_tsumo_candidates().len() > 0);
+    }
+
+    #[test]
+    fn open_hand_two_shanten_fold_preserves_shanten_with_a_hard_safe_discard() {
+        use crate::discard_selection::select_best_one_step_evaluation;
+        use crate::open_hand_defense::{
+            is_ron_safe_for_all_open_hand_targets,
+            select_open_hand_defense_fallback_action_with_kind,
+        };
+
+        // 1m は従来の hard-safe fallback だが三向聴に戻る。
+        // 1p、9p は二向聴を維持できる。複数ある場合は既存の1手比較を使う。
+        for river in [&[1, 37][..], &[1, 37, 69][..]] {
+            let ctx = shanten_fold_context(&TWO_SHANTEN_HAND, [&[], river, &[], &[]], [false; 4]);
+            let actions = shanten_fold_actions(&TWO_SHANTEN_HAND);
+            let evaluations = legal_discard_evaluations(&ctx, &actions);
+            let category = OpenHandDefenseCategory::SafeAgainstAllTargets;
+            assert_eq!(
+                select_open_hand_defense_fallback_action_with_kind(&ctx, &actions, &[1]),
+                Some((&dahai(0), category))
+            );
+            assert_eq!(
+                evaluations
+                    .evaluations
+                    .iter()
+                    .find(|candidate| candidate.discard == TileType::new(0).unwrap())
+                    .unwrap()
+                    .min_shanten_after_discard(),
+                3
+            );
+            let safe: Vec<_> = evaluations
+                .evaluations
+                .iter()
+                .filter(|candidate| {
+                    candidate.min_shanten_after_discard() == 2
+                        && is_ron_safe_for_all_open_hand_targets(candidate.discard, &[1], &ctx)
+                })
+                .collect();
+            assert_eq!(safe.len(), river.len() - 1);
+            let best = select_best_one_step_evaluation(safe).unwrap();
+            let expected = preferred_dahai_action_for_type(&actions, best.discard).unwrap();
+
+            let decision = NodocchiAgent.decide(&ctx, &actions);
+            assert_eq!(decision.normal_discard, Some(dahai(SHANTEN_FOLD_DRAWN)));
+            assert_eq!(
+                decision.push_pull,
+                Some(PushPullDecision {
+                    mode: PushPullMode::Fold,
+                    reason: PushPullReason::TwoOrMoreShantenAgainstHighOpenHand,
+                })
+            );
+            assert_eq!(&decision.action, expected);
+            assert_eq!(
+                decision.source,
+                AgentActionSource::OpenHandDefenseFallback(category)
+            );
+            let diagnostic = diagnose_matching_act(&ctx, &actions);
+            assert_eq!(diagnostic.selected_action, decision.action);
+            assert_eq!(diagnostic.push_pull_decision, decision.push_pull);
+        }
     }
 
     #[test]

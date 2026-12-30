@@ -411,11 +411,11 @@ exact model が使うロン不能牌もこの `Riichi` の根拠と同じで、�
 
 ## fallback と source of truth
 
-selection は production selector が source of truth です。diagnostics は同じ selector の結果を `selected` として表示し、`act()` と `diagnose()` で別の防御ロジックを持ちません。リーチ者ごとの exact evidence も、選択に使ったものと同じ evaluation を表示します。`Push` では通常打牌の優先順を変えず、`Fold` のときだけ該当 threat 用 fallback を先に試します。単独リーチの一向聴 Fold 時は[現物の一向聴維持](push-pull.md#単独リーチの一向聴-fold-時の現物維持)を優先します。副露脅威単独の一向聴では、[安全な代替打牌](push-pull.md#副露脅威単独の一向聴における-exact-rt-と安全な代替打牌) を通常の防御 fallback より優先する例外があります。
+selection は production selector が source of truth です。diagnostics は同じ selector の結果を `selected` として表示し、`act()` と `diagnose()` で別の防御ロジックを持ちません。リーチ者ごとの exact evidence も、選択に使ったものと同じ evaluation を表示します。`Push` では通常打牌の優先順を変えず、`Fold` のときだけ該当 threat 用 fallback を先に試します。単独リーチの一向聴 Fold 時は[現物の一向聴維持](push-pull.md#単独リーチの一向聴-fold-時の現物維持)を優先します。副露脅威単独の一向聴では、[安全な代替打牌](push-pull.md#副露脅威単独の一向聴における-exact-rt-と安全な代替打牌) を通常の防御 fallback より優先する例外があります。副露脅威単独の二向聴 Fold でも従来の hard-safe 打牌が向聴を戻す場合は、hard-safe な二向聴維持候補を優先します。
 
 ## 防御候補の ordering
 
-通常の防御 fallback の選択だけでなく、**全合法 Dahai をその fallback の優先順位どおりに並べた ordering** も同じ selector の実装から作ります。Riichi / OpenHand / Combined のいずれも、段の順序 (category precedence)・exact `R/T` comparator・複数 target の worst-first lexicographic minimax・exact unavailable 時の heuristic 順序・tie-break・合法 action 順を既存 selector と共有し、ordering 用の comparator を別に持ちません。通常の防御 fallback の選択はこの ordering の先頭 (既存 selector が採用し得る最初の候補) と一致します。通常打牌選択後の安全な一向聴維持例外はこの ordering には含まれません。実際の agent の選択と、ベタ降りを仮定したこの順位が異なる場合があります。
+通常の防御 fallback の選択だけでなく、**全合法 Dahai をその fallback の優先順位どおりに並べた ordering** も同じ selector の実装から作ります。Riichi / OpenHand / Combined のいずれも、段の順序 (category precedence)・exact `R/T` comparator・複数 target の worst-first lexicographic minimax・exact unavailable 時の heuristic 順序・tie-break・合法 action 順を既存 selector と共有し、ordering 用の comparator を別に持ちません。通常の防御 fallback の選択はこの ordering の先頭 (既存 selector が採用し得る最初の候補) と一致します。通常打牌選択後の安全な一向聴・二向聴維持例外はこの ordering には含まれません。実際の agent の選択と、ベタ降りを仮定したこの順位が異なる場合があります。
 
 赤5 / 黒5 は別順位に並べず、既存 selection と同じ黒5優先の正規化で牌種ごとに1候補として扱います。数牌 safety の `NoSafety` は既存 selector が採用しないので、ordering では末尾に順位だけ持たせて選択対象から外します。
 
