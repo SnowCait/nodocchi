@@ -445,6 +445,44 @@ fn evaluate_open_hand_defense_with_risk<'a>(
     }
 }
 
+// 通常打牌選択で評価済みの候補から、安全条件を満たす最善の1手評価を選ぶ。
+fn select_best_open_hand_candidate<'a>(
+    legal_actions: &'a [LegalAction],
+    evaluations: &[DiscardEvaluation],
+    is_safe: impl Fn(&LegalAction, TileType) -> bool,
+) -> Option<&'a LegalAction> {
+    let best = select_best_one_step_evaluation(evaluations.iter().filter(|evaluation| {
+        preferred_dahai_action_for_type(legal_actions, evaluation.discard)
+            .is_some_and(|action| is_safe(action, evaluation.discard))
+    }))?;
+    preferred_dahai_action_for_type(legal_actions, best.discard)
+}
+
+/// 副露脅威単独の二向聴 Fold。従来の防御選択が hard-safe で向聴を戻す場合だけ、
+/// 同じ安全性で二向聴を維持できる候補に置き換える。
+pub(crate) fn evaluate_two_shanten_open_hand_defense<'a>(
+    context: &GameContext,
+    legal_actions: &'a [LegalAction],
+    targets: &[usize],
+    two_shanten_evaluations: &[DiscardEvaluation],
+) -> OpenHandDefenseEvaluation<'a> {
+    let mut evaluation =
+        evaluate_open_hand_defense_fallback_action_with_kind(context, legal_actions, targets);
+    if let Some((LegalAction::Dahai { tile }, OpenHandDefenseCategory::SafeAgainstAllTargets)) =
+        evaluation.selected
+        && !two_shanten_evaluations
+            .iter()
+            .any(|candidate| candidate.discard == tile.tile_type())
+        && let Some(action) =
+            select_best_open_hand_candidate(legal_actions, two_shanten_evaluations, |_, tile| {
+                is_ron_safe_for_all_open_hand_targets(tile, targets, context)
+            })
+    {
+        evaluation.selected = Some((action, OpenHandDefenseCategory::SafeAgainstAllTargets));
+    }
+    evaluation
+}
+
 /// 副露脅威単独で通常打牌の1向聴 Push/Fold が Fold になった場合だけ収集する。
 /// 通常打牌の R/T=0 例外と、安全な代替打牌の選択、従来の防御 fallback で同じ exact model を使う。
 pub(crate) struct OpenHandIishantenSafety<'a> {
@@ -495,25 +533,18 @@ impl<'a> OpenHandIishantenSafety<'a> {
         iishanten_evaluations: &[DiscardEvaluation],
     ) -> OpenHandDefenseEvaluation<'a> {
         let select = |category| {
-            let best = select_best_one_step_evaluation(iishanten_evaluations.iter().filter(
-                |evaluation| {
-                    let tile = evaluation.discard;
-                    let Some(action) = preferred_dahai_action_for_type(legal_actions, tile) else {
-                        return false;
-                    };
-                    match category {
-                        OpenHandDefenseCategory::SafeAgainstAllTargets => {
-                            is_ron_safe_for_all_open_hand_targets(tile, &self.targets, context)
-                        }
-                        OpenHandDefenseCategory::ExactRonRisk => {
-                            self.exact_zero_risk(action) == Some(true)
-                        }
-                        _ => false,
+            select_best_open_hand_candidate(legal_actions, iishanten_evaluations, |action, tile| {
+                match category {
+                    OpenHandDefenseCategory::SafeAgainstAllTargets => {
+                        is_ron_safe_for_all_open_hand_targets(tile, &self.targets, context)
                     }
-                },
-            ))?;
-            preferred_dahai_action_for_type(legal_actions, best.discard)
-                .map(|action| (action, category))
+                    OpenHandDefenseCategory::ExactRonRisk => {
+                        self.exact_zero_risk(action) == Some(true)
+                    }
+                    _ => false,
+                }
+            })
+            .map(|action| (action, category))
         };
 
         if let Some(selected) = select(OpenHandDefenseCategory::SafeAgainstAllTargets)
