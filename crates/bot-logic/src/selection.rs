@@ -234,6 +234,7 @@ pub struct CurrentTenpaiMetrics {
     /// 打牌後の既存フリテン判定。現在聴牌の評価対象外は `None`。
     pub permanent_furiten: Option<PermanentFuriten>,
     /// Σ(生きた和了牌 physical variant の残枚数 × 支払い合計)。
+    /// 副露ダマ手の全生き待ちが役なしと確定した場合の比較値は 0。
     /// 確定しない場合と評価対象外は `None`。
     pub offense_weighted_total: Option<u64>,
     /// 残り自摸機会内にツモ和了する期待支払い

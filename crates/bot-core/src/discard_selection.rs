@@ -8,7 +8,9 @@ use crate::current_tenpai_continuation::{
     CurrentTenpaiContinuationDiagnostic, CurrentTenpaiContinuationInputs,
     diagnose_current_tenpai_continuation,
 };
-use crate::damaten_value::tenpai_completed_hands_after_discard;
+use crate::damaten_value::{
+    DamatenValue, DamatenValueVerdict, tenpai_completed_hands_after_discard,
+};
 use crate::decision_timing::ForwardMetricsPhaseTimer;
 use crate::decision_timing::{
     IishantenForwardCandidateDuration, NormalDiscardPhase, NormalDiscardPhaseDurations,
@@ -983,7 +985,7 @@ pub(crate) fn select_discard_action_with_diagnostic(
     let current_tenpai_continuation = tenpai_continuation.as_ref().map(|tenpai_continuation| {
         diagnose_current_tenpai_continuation(&CurrentTenpaiContinuationInputs {
             evaluations: &legal.evaluations,
-            metrics: &current_tenpai_metrics(&current_tenpai),
+            metrics: &current_tenpai_metrics(context, &current_tenpai),
             base_reach: &current_tenpai_base_reach(&current_tenpai),
             tenpai_continuation,
         })
@@ -1047,7 +1049,7 @@ fn selection_from_legal_evaluations(
     stable_order_fallback: &IishantenStableOrderFallback,
     legal_actions: &[LegalAction],
 ) -> DiscardActionSelection {
-    let current_tenpai_metrics = current_tenpai_metrics(current_tenpai);
+    let current_tenpai_metrics = current_tenpai_metrics(context, current_tenpai);
     let (selected, tied_indices) = production_selection_with_ties(
         &legal.evaluations,
         tenpai_wait,
@@ -1159,7 +1161,7 @@ fn iishanten_stable_order_fallback(
     let cohort = iishanten_stable_order_fallback_cohort(
         &legal.evaluations,
         forward_metrics,
-        &current_tenpai_metrics(current_tenpai),
+        &current_tenpai_metrics(context, current_tenpai),
         &two_shanten.progress,
         three_shanten,
     );
@@ -1396,7 +1398,7 @@ fn attach_current_tenpai_continuation(
         return;
     }
 
-    let metrics = current_tenpai_metrics(candidates);
+    let metrics = current_tenpai_metrics(context, candidates);
     let base_reach = current_tenpai_base_reach(candidates);
     for (index, target) in current_tenpai_continuation_targets(evaluations, &metrics, &base_reach)
         .into_iter()
@@ -1474,8 +1476,12 @@ fn current_tenpai_base_reach(evaluations: &[CurrentTenpaiCandidateEvaluation]) -
 }
 
 fn current_tenpai_metrics(
+    context: &GameContext,
     evaluations: &[CurrentTenpaiCandidateEvaluation],
 ) -> Vec<CurrentTenpaiMetrics> {
+    let open_hand = context
+        .own_melds()
+        .is_some_and(|melds| !bot_logic::is_menzen(melds));
     evaluations
         .iter()
         .map(|evaluation| CurrentTenpaiMetrics {
@@ -1483,10 +1489,20 @@ fn current_tenpai_metrics(
                 .wait
                 .as_ref()
                 .map(TenpaiWaitAvailability::permanent_furiten),
-            offense_weighted_total: evaluation
-                .offense
-                .as_ref()
-                .and_then(|value| value.offense.value.weighted_total()),
+            offense_weighted_total: evaluation.offense.as_ref().and_then(|value| {
+                value.offense.value.weighted_total().or_else(|| {
+                    // 全生き待ちが役なしと確定した副露ダマ手は、現在待ちの比較上のみ0。
+                    // 片和了・残枚数0・評価不能は従来どおり比較不能とし、押し引きの打点は変えない。
+                    let damaten = value.damaten_value.as_ref()?;
+                    (open_hand
+                        && value.offense.mode == TenpaiOffenseMode::Damaten
+                        && damaten.verdict == DamatenValueVerdict::NoYaku
+                        && damaten
+                            .winning_tile_values()
+                            .all(|variant| variant.value == DamatenValue::NoYaku))
+                    .then_some(0)
+                })
+            }),
             expected_self_tsumo_value: evaluation.expected_self_tsumo_value,
             self_tsumo_hit_probability: evaluation.self_tsumo_hit_probability,
             // 既存 timing policy が選んだ側の値そのもの。比較不能を 0 点で補わない。
@@ -2493,7 +2509,7 @@ fn diagnose_legal_evaluations(
 ) -> DiscardDecisionDiagnostic {
     let counts = TileCounts::from_tiles(legal.tiles.iter().copied());
     let fixed_meld_count = evaluation_fixed_meld_count(context);
-    let current_tenpai_metrics = current_tenpai_metrics(current_tenpai);
+    let current_tenpai_metrics = current_tenpai_metrics(context, current_tenpai);
     let mut diagnostic = diagnose_discard_evaluations_with_stable_order_fallback(
         &counts,
         fixed_meld_count,
@@ -2893,7 +2909,7 @@ pub(crate) fn select_best_normal_discard_evaluation(
     production_selection_with_ties(
         &legal.evaluations,
         &metrics.forward,
-        &current_tenpai_metrics(&current_tenpai),
+        &current_tenpai_metrics(context, &current_tenpai),
         &metrics.two_shanten,
         &metrics.three_shanten,
         &stable_order_fallback,
@@ -4156,6 +4172,190 @@ pub(crate) mod tests {
         (context, actions)
     }
 
+    // #403 の request 688 / 589 の手牌と待ち残枚数を再現する。
+    #[test]
+    fn current_tenpai_prefers_yaku_over_all_yakuless_waits() {
+        for (hand, meld_tiles, extra_visible, dora, seat, winner, loser, loser_remaining) in [
+            (
+                &[13, 17, 20, 37, 38, 51, 58, 73, 78, 82, 24][..],
+                [85, 90, 94],
+                55,
+                95,
+                "N",
+                "7m",
+                "4m",
+                3,
+            ),
+            (
+                &[6, 7, 27, 33, 62, 65, 68, 74, 79, 81, 17][..],
+                [96, 102, 104],
+                29,
+                85,
+                "E",
+                "5m",
+                "9m",
+                4,
+            ),
+        ] {
+            let hand = tiles(hand);
+            let meld = Meld::new(MeldKind::Chi, tiles(&meld_tiles), Some(tile(meld_tiles[0])));
+            let visible = hand
+                .iter()
+                .copied()
+                .chain(meld.tiles().iter().copied())
+                .chain([tile(extra_visible), tile(dora)])
+                .collect();
+            let actions: Vec<_> = hand
+                .iter()
+                .copied()
+                .map(|tile| LegalAction::Dahai { tile })
+                .collect();
+            let context = GameContext::from_parts_with_melds(
+                hand.last().copied(),
+                hand[..hand.len() - 1].to_vec(),
+                vec![tile(dora)],
+                TileType::from_mjai_type_str("S").ok(),
+                TileType::from_mjai_type_str(seat).ok(),
+                visible,
+                Some(0),
+                Some(if seat == "E" { 0 } else { 1 }),
+                Default::default(),
+                [false; 4],
+                [vec![meld], vec![], vec![], vec![]],
+            )
+            .with_history_furiten_facts(HistoryFuritenFacts {
+                same_turn: Some(false),
+                riichi_missed_win: Some(false),
+            });
+            let result = select_discard_action_with_diagnostic(
+                &context,
+                &actions,
+                LookaheadDiagnosticScope::None,
+            );
+            let candidate = |name: &str| {
+                result
+                    .diagnostic
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.evaluation.discard.to_mjai_string() == name)
+                    .unwrap()
+            };
+            let winning = candidate(winner);
+            let losing = candidate(loser);
+            assert_eq!(
+                winning.evaluation.min_shanten_after_discard(),
+                TENPAI_SHANTEN
+            );
+            assert_eq!(
+                losing.evaluation.min_shanten_after_discard(),
+                TENPAI_SHANTEN
+            );
+            assert_eq!(winning.evaluation.acceptance_total_remaining(), 3);
+            assert_eq!(
+                losing.evaluation.acceptance_total_remaining(),
+                loser_remaining
+            );
+            assert!(
+                winning
+                    .current_tenpai_offense_weighted_total
+                    .is_some_and(|value| value > 0)
+            );
+            assert_eq!(losing.current_tenpai_offense_weighted_total, Some(0));
+            assert_eq!(
+                losing.comparison_reason,
+                bot_logic::DiscardComparisonReason::CurrentTenpaiOffenseWeightedTotal
+            );
+            assert!(winning.selected);
+            assert_eq!(
+                select_discard_action(&context, &actions),
+                result.selection.action
+            );
+        }
+    }
+
+    #[test]
+    fn current_tenpai_yakuless_zero_requires_all_live_waits_and_an_open_damaten() {
+        // 234p 235s 789s 白白 + 234m: 2s切りは4s待ち役なし、5s切りは1s/4s待ち片和了。
+        // 4sが全て見えた場合、2s切りは空聴、5s切りは生きた1sのみ役なし。
+        for (open, dead_four_s, history_known, round_wind, expected_yakuless, expected_partial) in [
+            (true, false, true, Some("E"), Some(0), None),
+            (true, true, true, Some("E"), None, Some(0)),
+            (true, false, false, Some("E"), None, None),
+            (true, false, true, None, None, None),
+            (false, false, true, Some("E"), None, None),
+        ] {
+            let mut hand = tiles(&[40, 44, 48, 76, 80, 96, 100, 104, 124, 125, 88]);
+            let meld_tiles = tiles(&[4, 8, 12]);
+            let mut visible = hand.clone();
+            visible.extend(meld_tiles.iter().copied());
+            let melds = if open {
+                [
+                    vec![Meld::new(MeldKind::Chi, meld_tiles.clone(), Some(tile(4)))],
+                    vec![],
+                    vec![],
+                    vec![],
+                ]
+            } else {
+                hand.extend(meld_tiles);
+                Default::default()
+            };
+            if dead_four_s {
+                visible.extend(tiles(&[84, 85, 86, 87]));
+            }
+            let actions: Vec<_> = hand
+                .iter()
+                .copied()
+                .map(|tile| LegalAction::Dahai { tile })
+                .collect();
+            let context = GameContext::from_parts_with_melds(
+                None,
+                hand,
+                vec![],
+                round_wind.and_then(|wind| TileType::from_mjai_type_str(wind).ok()),
+                TileType::from_mjai_type_str("N").ok(),
+                visible,
+                Some(0),
+                Some(1),
+                Default::default(),
+                [false; 4],
+                melds,
+            )
+            .with_history_furiten_facts(HistoryFuritenFacts {
+                same_turn: Some(false),
+                riichi_missed_win: history_known.then_some(false),
+            });
+            let legal = legal_discard_evaluations(&context, &actions);
+            let current = current_tenpai_candidate_evaluations(
+                &context,
+                &legal.tiles,
+                &legal.evaluations,
+                &actions,
+            );
+            let metrics = current_tenpai_metrics(&context, &current);
+            for (name, expected) in [("2s", expected_yakuless), ("5s", expected_partial)] {
+                let index = legal
+                    .evaluations
+                    .iter()
+                    .position(|evaluation| evaluation.discard.to_mjai_string() == name)
+                    .unwrap();
+                assert_eq!(
+                    legal.evaluations[index].min_shanten_after_discard(),
+                    TENPAI_SHANTEN
+                );
+                let offense = current[index].offense.as_ref().unwrap();
+                assert_eq!(
+                    offense.offense.value.weighted_total(),
+                    None,
+                    "押し引きの打点は従来どおり"
+                );
+                assert_eq!(
+                    metrics[index].offense_weighted_total, expected,
+                    "{name}: open={open}, dead_four_s={dead_four_s}, history_known={history_known}, round_wind={round_wind:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn current_tenpai_selection_uses_the_existing_weighted_offense_value() {
         let (context, actions) = current_tenpai_regression_context();
@@ -4537,7 +4737,7 @@ pub(crate) mod tests {
         let selected = best_discard_selection_index_with_metrics(
             &legal.evaluations,
             &selection_forward_metrics(&context, &legal.tiles, &legal.evaluations),
-            &current_tenpai_metrics(&current),
+            &current_tenpai_metrics(&context, &current),
         )
         .expect("selected candidate");
         let comparator_timing = current[selected]
@@ -7293,7 +7493,7 @@ pub(crate) mod tests {
             production_selection_with_ties(
                 &legal.evaluations,
                 &metrics.forward,
-                &current_tenpai_metrics(&empty_current_tenpai),
+                &current_tenpai_metrics(&context, &empty_current_tenpai),
                 &metrics.two_shanten,
                 three_shanten,
                 &IishantenStableOrderFallback::default(),

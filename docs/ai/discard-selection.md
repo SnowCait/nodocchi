@@ -70,7 +70,7 @@ current tenpai expected self-tsumo value
 
 Ron probability を持っていないため、mixed cohort でも `ExpectedSelfTsumoValue` に Ron opportunity や Ron weighted total を加算しません。これは自分のツモ和了だけを見る self-tsumo-only offense continuation value であり、局収支EVではありません。非フリテン同士では従来の Ron-based 軸を維持し、フリテンとの共通比較が必要な cohort だけ、全候補で意味が同じ self-tsumo 尺度を使う暫定 policy です。
 
-攻撃モードは既存 production policy と同じです。既にリーチ済みならReach、未リーチなら既存の `decide_reach_reason()` に従ってReachまたはDamatenを選びます。ダマ値は既存フリテン判定で `can_ron == Some(true)` と確定した場合だけ利用し、ロン可否unknown・役なし・点数計算不能などを0点とは扱いません。
+攻撃モードは既存 production policy と同じです。既にリーチ済みならReach、未リーチなら既存の `decide_reach_reason()` に従ってReachまたはDamatenを選びます。ダマ値は既存フリテン判定で `can_ron == Some(true)` と確定した場合だけ利用します。副露ダマ手で生きた全 physical variant が役なしと確定した場合に限り、現在待ちの Ron 比較軸に 0 を渡します。これは和了できる待ちが無い場合の比較値であり、押し引きに渡す攻撃打点を 0 点にするものではありません。片和了・生きた待ちが無い場合・ロン可否unknown・点数計算不能は従来どおり扱い、0 で補いません。
 
 軸の有効・無効は `Shanten` / `IsolatedTile` / `IsolatedHonor` まで同順位の cohort 単位で決めます。`PermanentFuriten::Unknown` が1件でもあれば新しい furiten-aware self-tsumo 軸を使いません。また self-tsumo value が1件でもunknownなら、値を0とせず cohort 全体で軸を無効化します。どちらも既存の次軸へ fallback し、pairwise に軸の有無を変えません。
 
