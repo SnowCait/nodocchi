@@ -1933,17 +1933,52 @@ mod tests {
             diagnostic.push_pull_decision.unwrap().reason,
             PushPullReason::IishantenAgainstReach
         );
+    }
 
-        // 2人への共通現物が2pと4pでも、一向聴維持の例外は適用しない。
-        let mut multiple_passed = passed;
-        multiple_passed[1] = vec![tile(40).tile_type(), tile(49).tile_type()];
-        let (ctx, actions) =
-            single_reach_fold_fixture(rivers, [true, true, false, false], multiple_passed);
+    #[test]
+    fn multiple_reach_fold_preserves_iishanten_with_common_genbutsu() {
+        let rivers = single_reach_fold_rivers();
+        let mut passed = single_reach_fold_passed();
+        passed[1] = vec![tile(40).tile_type(), tile(49).tile_type()];
+        let reached = [true, true, false, false];
+        let (ctx, actions) = single_reach_fold_fixture(rivers.clone(), reached, passed.clone());
         let diagnostic = diagnose_matching_act(&ctx, &actions);
+        let candidates = &diagnostic.normal_discard.as_ref().unwrap().candidates;
+        for (id, expected_shanten) in [(49, 1), (40, 2)] {
+            let discard = tile(id).tile_type();
+            assert!(is_genbutsu_for_all_reached(discard, &ctx));
+            let evaluation = &candidates
+                .iter()
+                .find(|candidate| candidate.evaluation.discard == discard)
+                .unwrap()
+                .evaluation;
+            assert_eq!(evaluation.min_shanten_after_discard(), expected_shanten);
+        }
+        assert_eq!(
+            select_defense_fallback_action(&ctx, &actions),
+            Some(&actions[3])
+        );
+        let decision = diagnostic.push_pull_decision.unwrap();
+        assert_eq!(decision.mode, PushPullMode::Fold);
+        assert_eq!(decision.reason, PushPullReason::IishantenAgainstReach);
+        assert_eq!(diagnostic.selected_action, dahai(49));
+        assert_eq!(
+            diagnostic.selected_source,
+            AgentActionSource::DefenseFallback(DefenseFallbackKind::Genbutsu)
+        );
+
+        // 4p が片方にしか現物でない場合は、従来の共通現物2pを選ぶ。
+        passed[1] = vec![tile(40).tile_type()];
+        let (ctx, actions) = single_reach_fold_fixture(rivers, reached, passed);
+        assert!(!is_genbutsu_for_all_reached(tile(49).tile_type(), &ctx));
+        let diagnostic = diagnose_matching_act(&ctx, &actions);
+        let decision = diagnostic.push_pull_decision.unwrap();
+        assert_eq!(decision.mode, PushPullMode::Fold);
+        assert_eq!(decision.reason, PushPullReason::IishantenAgainstReach);
         assert_eq!(diagnostic.selected_action, dahai(40));
         assert_eq!(
-            diagnostic.push_pull_decision.unwrap().reason,
-            PushPullReason::IishantenAgainstReach
+            diagnostic.selected_source,
+            AgentActionSource::DefenseFallback(DefenseFallbackKind::Genbutsu)
         );
     }
 
