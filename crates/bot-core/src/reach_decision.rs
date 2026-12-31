@@ -5,7 +5,7 @@
 //! 向聴・受け入れ・current-tenpai candidate comparison は再計算しない。
 //!
 //! Reach / Damaten と timing の pure policy rule は [`crate::reach_policy`] が所有する。この module
-//! は selected-tenpai の scoring facts と公開情報を集めてそれらの rule へ渡し、production decision
+//! は selected-tenpai の scoring facts・押し引き評価済みのドラ数・公開情報をそれらの rule へ渡し、production decision
 //! と diagnostic を同じ評価から返す。
 
 use bot_logic::{
@@ -27,7 +27,7 @@ use crate::reach_policy::{
     decide_non_furiten_bad_wait_reach_timing, decide_permanent_furiten_reach_timing,
     decide_reach_reason, evaluates_named_yakuman_damaten,
     evaluates_non_furiten_bad_wait_reach_timing, evaluates_reach_timing,
-    selects_named_yakuman_damaten,
+    keeps_yakuless_dora_reach_now, selects_named_yakuman_damaten,
 };
 use crate::ron_opportunity::reach_public_safety_after_discard;
 use crate::tenpai_continuation::selected_tenpai_self_tsumo_comparison;
@@ -186,6 +186,7 @@ pub(crate) fn decide_reach(
     legal_actions: &[LegalAction],
     selection: &DiscardActionSelection,
     open_hand_threats: &[OpenHandThreatAssessment; 4],
+    dora_count_after_discard: Option<u8>,
 ) -> ReachDecision {
     let mut diagnostic = ReachDecisionDiagnostic {
         selected_discard: selection.action.clone(),
@@ -283,9 +284,17 @@ pub(crate) fn decide_reach(
 
     // timing はここまでの base policy を上書きしない。base policy がリーチを選んだ場合だけ、
     // そのリーチを今回宣言するかどうかを決める層として後ろに続く。
-    let timing = reason
-        .selects_reach()
-        .then(|| reach_timing(ctx, selection, evaluation, &tenpai_wait, open_hand_threats));
+    let timing = reason.selects_reach().then(|| {
+        reach_timing(
+            ctx,
+            selection,
+            evaluation,
+            &tenpai_wait,
+            open_hand_threats,
+            reason,
+            dora_count_after_discard,
+        )
+    });
 
     diagnostic.reason = reason;
     diagnostic.selected = timing
@@ -325,7 +334,7 @@ fn tsumo_named_yakuman(
 // 恒常フリテンに加え、非フリテンでは「生きた待ち1種・3枚以下・非么九牌・Reach 後に非現物かつ
 // 壁なし・無スジ・external threat なし」の暫定 structural gate をすべて満たす場合だけ対象に
 // する。これらは Ron probability の代用ではなく、公開 safety evidence 上の安全根拠が無いこと
-// だけを見る。
+// だけを見る。ただし役なし・ドラあり・残2枚以上の非フリテン聴牌は base Reach を維持する。
 //
 // 対象になった場合に評価するのは通常打牌 selection が選んだ1候補だけで、全合法 Dahai 候補の
 // 継続枝は production では構築しない。比較する値も既存 self-tsumo 比較そのもので、この経路が
@@ -337,6 +346,8 @@ fn reach_timing(
     evaluation: &DiscardEvaluation,
     tenpai_wait: &TenpaiWaitAvailability,
     open_hand_threats: &[OpenHandThreatAssessment; 4],
+    reason: ReachDecisionReason,
+    dora_count_after_discard: Option<u8>,
 ) -> ReachTimingDiagnostic {
     if evaluates_reach_timing(tenpai_wait.permanent_furiten(), tenpai_wait.tsumo_remaining) {
         // 現在聴牌候補の比較が同じ gate と同じ timing policy で評価済みなら、その結論そのもの。
@@ -356,12 +367,17 @@ fn reach_timing(
         return ReachTimingDiagnostic::not_evaluated();
     }
 
-    // public-state projection より前に、既存の打牌後待ちと threat classification だけで判定できる
-    // gate を落とす。対象外では selected candidate continuation も public safety も評価しない。
+    // public-state projection より前に、既存の打牌後待ち・ドラ・base reason・threat classification
+    // で判定できる gate を落とす。対象外では selected candidate continuation も public safety も評価しない。
     if tenpai_wait.can_ron() != Some(true)
         || tenpai_wait.live_waits.len() != 1
         || tenpai_wait.tsumo_remaining == 0
         || tenpai_wait.tsumo_remaining > 3
+        || keeps_yakuless_dora_reach_now(
+            reason,
+            dora_count_after_discard,
+            tenpai_wait.tsumo_remaining,
+        )
     {
         return ReachTimingDiagnostic::non_furiten_heuristic_not_evaluated();
     }

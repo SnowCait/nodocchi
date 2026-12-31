@@ -9,7 +9,7 @@ use crate::damaten_value::{
     damaten_baseline_context,
 };
 use crate::defense::{SujiSafetyRank, WallRank};
-use crate::discard_selection::{select_best_normal_discard_evaluation, select_discard_action};
+use crate::discard_selection::{select_discard_action, select_discard_action_with_evaluation};
 use crate::nodocchi_diagnostic::{
     DecisionDiagnostics, DiagnosticOptions, NodocchiDecisionDiagnostic,
 };
@@ -1278,6 +1278,8 @@ fn an_unknown_permanent_furiten_named_yakuman_keeps_the_existing_reach_policy() 
 struct ReachTimingSpec<'a> {
     hand: &'a [&'a str],
     draw: &'a str,
+    dora_indicators: &'a [&'a str],
+    extra_visible: &'a [&'a str],
     own_river: &'a [&'a str],
     /// 下家のリーチ後の河。空なら他家リーチ無しで、押し引きは Push になる。
     opponent_reach_river: &'a [&'a str],
@@ -1290,6 +1292,8 @@ impl Default for ReachTimingSpec<'_> {
         Self {
             hand: &FURITEN_RYANMEN_HAND,
             draw: TSUMOGIRI_DRAW,
+            dora_indicators: &[],
+            extra_visible: &[],
             own_river: &[],
             opponent_reach_river: &[],
             remaining_tiles: Some(REACH_TIMING_REMAINING_TILES),
@@ -1322,14 +1326,8 @@ impl ReachTimingCase {
     // 選択済み候補1件の self-tsumo 比較。timing 判断が対象外にした局面でも counterfactual を
     // 確かめられるよう、production と同じ入口をテストから直接呼ぶ。
     fn self_tsumo_comparison(&self) -> Option<TenpaiSelfTsumoComparison> {
-        let tiles: Vec<TileId> = self
-            .ctx
-            .hand_tiles()
-            .iter()
-            .copied()
-            .chain(self.ctx.drawn_tile())
-            .collect();
-        let evaluation = select_best_normal_discard_evaluation(&self.ctx, &tiles, &self.actions)?;
+        let evaluation =
+            select_discard_action_with_evaluation(&self.ctx, &self.actions).evaluation?;
         selected_tenpai_self_tsumo_comparison(&self.ctx, &evaluation, true)
     }
 }
@@ -1339,12 +1337,16 @@ impl ReachTimingSpec<'_> {
         let mut source = TileIdSource::new();
         let hand_tiles = source.tiles(self.hand);
         let drawn_tile = source.tile(self.draw);
+        let dora_indicators = source.tiles(self.dora_indicators);
+        let extra_visible = source.tiles(self.extra_visible);
         let own_river = source.tiles(self.own_river);
         let opponent_river = source.tiles(self.opponent_reach_river);
 
         let visible: Vec<TileId> = hand_tiles
             .iter()
             .chain([&drawn_tile])
+            .chain(dora_indicators.iter())
+            .chain(extra_visible.iter())
             .chain(own_river.iter())
             .chain(opponent_river.iter())
             .copied()
@@ -1359,7 +1361,7 @@ impl ReachTimingSpec<'_> {
         let ctx = GameContext::from_parts_with_table_state(
             Some(drawn_tile),
             hand_tiles,
-            Vec::new(),
+            dora_indicators,
             TileType::from_mjai_type_str("E").ok(),
             TileType::from_mjai_type_str("S").ok(),
             visible,
@@ -1391,10 +1393,10 @@ const SHANPON_HAND: [&str; 13] = [
     "3m", "4m", "5m", "6m", "7m", "8m", "7p", "8p", "9p", "2s", "2s", "5s", "5s",
 ];
 
-// 345m 678m 789p 789s + 3s4s の実戦形 (5m は赤5)。打 3s の 4s 単騎から 3m ツモで
+// 345m 678m 789p 789s + 3s4s の形。打 3s の 4s 単騎から 3m ツモで
 // 3m / 6m / 9m の三面待ちへ変わるため、counterfactual では defer が上回る。
 const TANKI_HAND: [&str; 13] = [
-    "3m", "4m", "5mr", "6m", "7m", "8m", "7p", "8p", "9p", "4s", "7s", "8s", "9s",
+    "3m", "4m", "5m", "6m", "7m", "8m", "7p", "8p", "9p", "4s", "7s", "8s", "9s",
 ];
 const TANKI_DRAW: &str = "3s";
 
@@ -1403,9 +1405,9 @@ const TERMINAL_TANKI_HAND: [&str; 13] = [
     "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "1p", "2p", "3p", "1s",
 ];
 
-// 114477m 225588p + 4s の七対子専用 4s 単騎。hand family では除外しない regression。
+// 114477m 220588p + 4s の七対子専用 4s 単騎。役あり・赤ドラ1枚でも除外しない regression。
 const CHIITOITSU_MIDDLE_TANKI_HAND: [&str; 13] = [
-    "1m", "1m", "4m", "4m", "7m", "7m", "2p", "2p", "5p", "5p", "8p", "8p", "4s",
+    "1m", "1m", "4m", "4m", "7m", "7m", "2p", "2p", "5pr", "5p", "8p", "8p", "4s",
 ];
 
 // 2s を自分で切ってある恒常フリテンのシャンポン。生きた待ちは 2s 1枚 + 5s 2枚で、
@@ -1561,6 +1563,68 @@ fn a_non_furiten_bad_single_wait_defers_when_one_more_draw_scores_higher() {
 }
 
 #[test]
+fn a_yakuless_non_furiten_bad_single_wait_with_dora_reaches_now_with_two_or_three_live_copies() {
+    let mut red_hand = TANKI_HAND;
+    red_hand[2] = "5mr";
+    // 同じ役なし単騎聴牌で赤ドラのみ、または表示牌によるドラのみを1枚持つ。
+    // 残1枚では従来の比較を行い、残2・3枚では比較自体を実行しない。
+    for (hand, dora_indicators) in [(&red_hand, &[][..]), (&TANKI_HAND, &["4m"][..])] {
+        for (extra_visible, live_copies) in [(&[][..], 3), (&["4s"][..], 2), (&["4s", "4s"][..], 1)]
+        {
+            let mut case = ReachTimingSpec {
+                hand,
+                draw: TANKI_DRAW,
+                dora_indicators,
+                extra_visible,
+                ..ReachTimingSpec::default()
+            }
+            .build();
+            // 待ちの残枚数を変えても同じ打牌後テンパイの timing を検証する。
+            case.actions = vec![case.tsumogiri.clone(), LegalAction::Reach];
+            let diagnostic = diagnose_matching_act(&case.ctx, &case.actions);
+            let reach = diagnostic.reach.expect("リーチ判断");
+            let timing = reach.timing.expect("timing 判断");
+
+            assert_eq!(reach.reason, ReachDecisionReason::EligibleNoDamatenYaku);
+            assert_eq!(reach.damaten_verdict(), Some(DamatenValueVerdict::NoYaku));
+            assert_eq!(reach.permanent_furiten(), Some(PermanentFuriten::No));
+            assert_eq!(reach.can_ron(), Some(true));
+            assert_eq!(reach.tsumo_remaining(), Some(live_copies));
+            assert_eq!(reach.tsumo_type_count(), Some(1));
+            assert_eq!(reach.selected_discard, Some(case.tsumogiri.clone()));
+            assert_eq!(
+                diagnostic
+                    .push_pull_inputs
+                    .unwrap()
+                    .offense
+                    .unwrap()
+                    .dora_count_after_discard,
+                1
+            );
+
+            if live_copies == 1 {
+                let comparison = case
+                    .self_tsumo_comparison()
+                    .expect("従来の self-tsumo 比較");
+                assert_eq!(timing.reason, ReachTimingReason::NonFuritenBadWaitHeuristic);
+                assert_eq!(timing.reach_now, comparison.reach_now);
+                assert_eq!(timing.defer_forced_reach, comparison.defer_forced_reach());
+            } else {
+                assert_eq!(
+                    timing,
+                    ReachTimingDiagnostic::non_furiten_heuristic_not_evaluated()
+                );
+                assert_eq!(diagnostic.selected_action, LegalAction::Reach);
+                if hand[2] == "5mr" && live_copies == 3 {
+                    let comparison = case.self_tsumo_comparison().expect("従来の比較");
+                    assert!(comparison.defer_forced_reach() > comparison.reach_now);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn an_ordinary_non_furiten_multi_wait_reaches_now() {
     let case = ReachTimingSpec::default().build();
     let reach = case.reach();
@@ -1620,7 +1684,8 @@ fn a_chiitoitsu_middle_tile_single_wait_is_not_excluded_by_hand_family() {
     assert!(!wait.is_yaochu());
     assert_eq!(reach.tsumo_type_count(), Some(1));
     assert!(reach.base_selects_reach());
-    // eligibility reason まで進むことで、七対子 family を除外していないことを保証する。
+    // eligibility reason まで進むことで、役あり・ドラありの七対子を除外しないことを保証する。
+    assert_eq!(reach.reason, ReachDecisionReason::EligibleLowValue);
     assert_eq!(timing.reason, ReachTimingReason::NonFuritenBadWaitHeuristic);
     assert!(timing.reach_now.is_some());
     assert!(timing.defer_forced_reach.is_some());

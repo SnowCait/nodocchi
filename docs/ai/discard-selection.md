@@ -777,6 +777,8 @@ reached opponents = 0
 actionable OpenHand targets = 0
 ```
 
+ただし非フリテン悪形でも、base reason が `EligibleNoDamatenYaku`（ダマ役なし）で、選択済み打牌後のドラ（赤ドラ込み）が1枚以上、かつ生きた待ちが2枚以上なら、暫定 heuristic から除外して `ReachNow` を維持します。リーチで初めて得られるロン機会を self-tsumo 比較だけで見送らないためです。ドラ数は押し引き評価の `dora_count_after_discard` を再利用し、対象局面では public safety や手変わりの継続評価を行いません。残1枚・ドラなし・ダマ役あり・役判定不明の局面や恒常フリテン経路は従来どおりです。
+
 恒常フリテンは既存の `PermanentFuriten` だけが source of truth です。`can_ron() == Some(false)` だけで恒常フリテンだと推測しません。`PermanentFuriten::Unknown` と履歴依存フリテンだけの局面はどちらの経路にも入れず、従来どおり `ReachNow` を維持します。
 
 非フリテン全般を self-tsumo だけで比較する policy ではありません。非フリテンなら今リーチした最初の1巡からロン機会が生まれますが、nodocchi はまだ「他家がその牌を切る確率」の模型を持たないためです。今回の接続は、明らかな悪形を上記の structural facts で狭く限定する**暫定 policy**です。

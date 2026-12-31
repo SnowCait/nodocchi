@@ -49,7 +49,8 @@
 //! production で timing を評価するのは、恒常フリテンが確定した聴牌
 //! ([`evaluates_reach_timing`]) と、structural gate をすべて満たす非フリテン悪形の暫定 heuristic
 //! ([`evaluates_non_furiten_bad_wait_reach_timing`]) だけである。比較はどちらも既存 self-tsumo
-//! metric の大小だけを見る。この層も待ち・打点・確率を計算しない。
+//! metric の大小だけを見る。非フリテン悪形でも役なし・ドラあり・残2枚以上なら比較を省く。
+//! この層も待ち・打点・確率を計算しない。
 
 use bot_logic::PermanentFuriten;
 
@@ -246,7 +247,7 @@ pub enum ReachTimingReason {
     SelfTsumoComparisonUnknown,
     /// 恒常フリテン聴牌の self-tsumo 比較が確定した。決定はその大小そのもの。
     PermanentFuritenSelfTsumo,
-    /// 非フリテン悪形の暫定 heuristic の structural gate を満たさないため対象外。
+    /// 非フリテン悪形の暫定 heuristic の適用条件を満たさないため対象外。
     ///
     /// Ron probability を推定した結果ではなく、base policy のままリーチする。
     NonFuritenBadWaitHeuristicNotEligible,
@@ -322,6 +323,20 @@ impl ReachTimingDiagnostic {
 /// 判定する。非フリテン全般を self-tsumo 比較へ入れるものではない。
 pub fn evaluates_reach_timing(permanent_furiten: PermanentFuriten, tsumo_remaining: u8) -> bool {
     permanent_furiten == PermanentFuriten::Yes && tsumo_remaining > 0
+}
+
+/// 非フリテン悪形の暫定 heuristic から、base Reach を維持する局面を除外する。
+///
+/// ダマ役なしでドラを持つ聴牌は、残り2枚以上ならロン機会を失う手変わり待ちを自己ツモ
+/// 比較だけでは選ばない。ドラ数は選択済み打牌後の押し引き評価（赤ドラ込み）そのもの。
+pub(crate) fn keeps_yakuless_dora_reach_now(
+    reason: ReachDecisionReason,
+    dora_count_after_discard: Option<u8>,
+    live_copies: u8,
+) -> bool {
+    reason == ReachDecisionReason::EligibleNoDamatenYaku
+        && dora_count_after_discard.is_some_and(|dora| dora >= 1)
+        && live_copies >= 2
 }
 
 /// 非フリテン悪形へ timing evaluation を接続する暫定 heuristic の structural facts。
@@ -533,6 +548,25 @@ mod tests {
             (PermanentFuriten::Yes, 0),
         ] {
             assert!(!evaluates_reach_timing(facts.0, facts.1), "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn yakuless_dora_reach_is_kept_only_with_at_least_two_live_copies() {
+        use ReachDecisionReason::*;
+        for (reason, dora, copies, expected) in [
+            (EligibleNoDamatenYaku, Some(1), 2, true),
+            (EligibleNoDamatenYaku, Some(3), 3, true),
+            (EligibleNoDamatenYaku, Some(1), 1, false),
+            (EligibleNoDamatenYaku, Some(0), 3, false),
+            (EligibleNoDamatenYaku, None, 3, false),
+            (EligibleLowValue, Some(1), 3, false),
+            (Eligible, Some(1), 3, false),
+        ] {
+            assert_eq!(
+                keeps_yakuless_dora_reach_now(reason, dora, copies),
+                expected
+            );
         }
     }
 

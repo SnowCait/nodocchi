@@ -612,6 +612,9 @@ impl NodocchiAgent {
                     legal_actions,
                     discard_selection,
                     &inputs.open_hand_threats,
+                    inputs
+                        .offense
+                        .map(|offense| offense.dora_count_after_discard),
                 );
                 let decision = reach.insert(diagnostic);
                 // 統合診断は判断が終わった後の観測値だけを集める。診断が無効な act() 経路では

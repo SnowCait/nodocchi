@@ -7445,10 +7445,10 @@ mod tests {
         "history_furiten": { "same_turn": false, "riichi_missed_win": false }
     }"#;
 
-    // 非フリテンの限定 heuristic の代表局面。打 3s → 4s 単騎3枚で、Reach public safety は
+    // 非フリテンの限定 heuristic の代表局面。ドラなし、打 3s → 4s 単騎3枚で、Reach public safety は
     // NoSafety、external threat は無く、defer → forced Reach が reach now を上回る。
     const NON_FURITEN_BAD_WAIT_DEFERRED_REACH_SCENARIO: &str = r#"{
-        "hand": "340678m789p4789s",
+        "hand": "345678m789p4789s",
         "draw": "3s",
         "round_wind": "1z",
         "player_id": 0,
@@ -7543,11 +7543,15 @@ mod tests {
             "{reach_section}"
         );
         assert!(
-            reach_section.contains("    reach now: 994.783"),
-            "{reach_section}"
+            timing.reach_now.is_some() && timing.defer_forced_reach > timing.reach_now,
+            "{timing:?}"
         );
         assert!(
-            reach_section.contains("      forced Reach: 1478.969"),
+            reach_section.contains(&format!(
+                "    reach now: {}\n    defer one draw\n      forced Reach: {}",
+                format_self_tsumo_value(timing.reach_now),
+                format_self_tsumo_value(timing.defer_forced_reach),
+            )),
             "{reach_section}"
         );
         assert!(summary.contains("  reach: deferred"), "{summary}");
