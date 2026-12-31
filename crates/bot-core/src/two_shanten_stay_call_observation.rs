@@ -11,8 +11,8 @@
 //! | --- | --- |
 //! | Progress scope | production の Call / Pass 比較と同じ尺度 |
 //! | Full scope | observation-only。production では評価しない |
-//! | `RequireAllLiveWaits` (all-terminal strict) | production policy と同じ strict 判定 |
-//! | `RequireAllLiveWaits` (selected-path strict) | observation-only の比較 |
+//! | `RequireAllLiveWaits` (all-terminal strict) | observation-only の旧 policy |
+//! | `RequireAllLiveWaits` (selected-path strict) | production policy と同じ strict 判定 |
 //! | `AllowPartialWaits` | observation-only の counterfactual |
 //!
 //! # 対象候補
@@ -61,9 +61,8 @@
 //! # 片和了 policy
 //!
 //! Progress の Call / Pass 結論に、片和了をどう扱うかの policy を当てはめた結論も並べる。
-//! all-terminal strict の `RequireAllLiveWaits` は production policy と同じ判定で、selected-path
-//! strict の `RequireAllLiveWaits` と `AllowPartialWaits` は production へ接続しない observation の
-//! 比較のまま。
+//! selected-path strict の `RequireAllLiveWaits` が production policy。all-terminal strict と
+//! `AllowPartialWaits` は observation の比較として残す。
 //!
 //! | policy | Call 相当になる条件 |
 //! | --- | --- |
@@ -89,18 +88,15 @@
 //! terminal ごとの判定 (ロン baseline・生きた variant・`Below` / `Unknown` の規則) はどちらも同じ。
 //!
 //! 役は観測 run の中で、選んだ打牌1件だけを新しい memo で評価し直して畳む。この評価は production の
-//! [`two_shanten_stay_call_terminal_ron_yaku`](crate::call_decision::two_shanten_stay_call_terminal_ron_yaku)
-//! と同じ探索・同じ terminal scoring で、all-terminal strict も同じ結論になる。selected-path strict は
+//! [`two_shanten_stay_call_terminal_ron_yakus`](crate::call_decision::two_shanten_stay_call_terminal_ron_yakus)
+//! と同じ helper を使うので、selected-path strict も同じ結論になる。selected-path strict は
 //! 同じ評価の中で、1向聴 continuation の探索結果 (値の集計に使った枝そのもの) を受け取って辿り、
 //! 評価器が terminal scoring のときに memo へ載せた役の結論を読むだけなので、selected-path のための
-//! 追加探索も追加の点数計算も無い。計測 run には何も足さない。production の鳴き判断はこの経路を
-//! 通らず、selected-path を求めない。
+//! 追加探索も追加の点数計算も無い。計測 run には何も足さない。
 
 use std::time::{Duration, Instant};
 
-use bot_logic::{
-    DiscardEvaluation, FixedMeldCount, SearchStateMemoStats, ThreeShantenSearchStats, TileType,
-};
+use bot_logic::{FixedMeldCount, SearchStateMemoStats, ThreeShantenSearchStats, TileType};
 
 use crate::action::{LegalAction, preferred_dahai_action_for_type};
 pub use crate::call_decision::TwoShantenStayCallTerminalRonYaku;
@@ -109,12 +105,10 @@ use crate::call_decision::{
     TwoShantenStayCallSource, TwoShantenStayCallState, compare_call_pass_self_tsumo_values,
     evaluate_call_decision_with_two_shanten_stay_calls, pass_two_shanten_expected_self_tsumo_value,
     pass_two_shanten_progress_self_tsumo_value, reaction_draw_distance,
+    two_shanten_stay_call_terminal_ron_yakus,
 };
 use crate::context::GameContext;
-use crate::discard_selection::{
-    select_two_shanten_progress_post_call_discard_observed,
-    two_shanten_progress_post_call_terminal_ron_yakus,
-};
+use crate::discard_selection::select_two_shanten_progress_post_call_discard_observed;
 use crate::iishanten_selection_depth_comparison::measured_on_a_fresh_thread;
 use crate::prospective_value::ProspectiveHanVerdict;
 use crate::two_shanten_full_parallel_comparison::{
@@ -191,11 +185,10 @@ pub struct TwoShantenStayCallProgress {
     /// 計測 run と観測 run が同じ打牌・同じ値になったか。
     pub runs_agree: bool,
     /// 観測 run で選んだ鳴き後打牌の Progress terminal すべてで、生きた和了牌 variant すべてに
-    /// hypothetical ロンで役があるか (all-terminal strict)。production policy の
-    /// `RequireAllLiveWaits` が読むのと同じ判定。
+    /// hypothetical ロンで役があるか (all-terminal strict)。observation-only の旧 policy。
     pub terminal_ron_yaku: TwoShantenStayCallTerminalRonYaku,
     /// 同じ評価のうち、1向聴 continuation の既存比較が選ぶ将来打牌の経路上の terminal だけで
-    /// 判定した結論 (selected-path strict)。observation-only で、production は読まない。
+    /// 判定した結論 (selected-path strict)。production policy と同じ判定。
     pub selected_path_ron_yaku: TwoShantenStayCallTerminalRonYaku,
 }
 
@@ -296,13 +289,12 @@ impl TwoShantenStayCallCandidate {
         }
     }
 
-    /// production policy と同じ all-terminal strict の `RequireAllLiveWaits`。
-    pub fn require_all_live_waits(&self) -> TwoShantenStayRequireAllLiveWaits {
+    /// observation-only の all-terminal strict の `RequireAllLiveWaits`。
+    pub fn all_terminal_require_all_live_waits(&self) -> TwoShantenStayRequireAllLiveWaits {
         self.require_all_live_waits_with(self.progress.terminal_ron_yaku.verdict)
     }
 
-    /// selected-path strict を当てはめた `RequireAllLiveWaits`。observation-only の
-    /// counterfactual で、production は all-terminal strict ([`Self::require_all_live_waits`]) のまま。
+    /// production policy と同じ selected-path strict の `RequireAllLiveWaits`。
     pub fn selected_path_require_all_live_waits(&self) -> TwoShantenStayRequireAllLiveWaits {
         self.require_all_live_waits_with(self.progress.selected_path_ron_yaku.verdict)
     }
@@ -341,7 +333,7 @@ impl TwoShantenStayCallCandidate {
 
     /// 2つの片和了 policy の結論が違うか。違い得るのは Progress が `CallHigher` の候補だけ。
     pub fn partial_yaku_policies_differ(&self) -> bool {
-        let strict = match self.require_all_live_waits() {
+        let strict = match self.selected_path_require_all_live_waits() {
             TwoShantenStayRequireAllLiveWaits::Call => TwoShantenStayAllowPartialWaits::Call,
             TwoShantenStayRequireAllLiveWaits::Pass => TwoShantenStayAllowPartialWaits::Pass,
             TwoShantenStayRequireAllLiveWaits::BlockedByPartialYaku
@@ -578,9 +570,10 @@ fn progress_run(
         ),
     };
     let (terminal_ron_yaku, selected_path_ron_yaku) = match &observed.selection {
-        Some(selection) if observation_run => terminal_ron_yakus(
+        Some(selection) if observation_run => two_shanten_stay_call_terminal_ron_yakus(
             context,
-            state,
+            &state.post_call_tiles,
+            &state.post_call_melds,
             &selection.evaluation,
             selection.expected_self_tsumo_value,
         ),
@@ -598,48 +591,6 @@ fn progress_run(
         terminal_ron_yaku,
         selected_path_ron_yaku,
     }
-}
-
-// 選んだ鳴き後打牌1件を新しい memo で評価し直し、all-terminal strict と selected-path strict を
-// 同じ評価1回から回収する。all-terminal strict は production の
-// [`two_shanten_stay_call_terminal_ron_yaku`] と同じ評価・同じ判定で、selected-path strict はその
-// 評価の探索結果を辿って読むだけなので、selected-path のための追加探索も追加の点数計算も無い。
-//
-// 評価し直した値が比較に使った値と一致しない場合は、別の terminal 集合を見た可能性があるので
-// どちらも `Unknown`。値を確定できなかった評価は途中の continuation までしか辿れていないので、
-// selected-path も `Unknown` にする。
-fn terminal_ron_yakus(
-    context: &GameContext,
-    state: &TwoShantenStayCallState,
-    evaluation: &DiscardEvaluation,
-    call_value: Option<u64>,
-) -> (
-    TwoShantenStayCallTerminalRonYaku,
-    TwoShantenStayCallTerminalRonYaku,
-) {
-    let yakus = two_shanten_progress_post_call_terminal_ron_yakus(
-        context,
-        &state.post_call_tiles,
-        &state.post_call_melds,
-        evaluation,
-    );
-    let reproduces_value = yakus.value == call_value;
-    let judged = |verdict| TwoShantenStayCallTerminalRonYaku {
-        verdict: if reproduces_value {
-            verdict
-        } else {
-            ProspectiveHanVerdict::Unknown
-        },
-        reproduces_value,
-    };
-    (
-        judged(yakus.all_terminals),
-        judged(if yakus.value.is_some() {
-            yakus.selected_path
-        } else {
-            ProspectiveHanVerdict::Unknown
-        }),
-    )
 }
 
 // Full 側は production の2向聴 selection を production と同じ並列度で通す。計測 run と観測 run
@@ -725,13 +676,12 @@ mod tests {
     use crate::agents::NodocchiAgent;
     use crate::call_decision::{
         CALL_TWO_SHANTEN_SHANTEN, TwoShantenStayCallTarget, evaluate_call_decision,
-        two_shanten_stay_call_terminal_ron_yaku,
     };
     use crate::context::TableStateFacts;
     use crate::decision_timing::CallDecisionTimer;
     use crate::discard_selection::{
         LookaheadDiagnosticScope, lookahead_inputs, select_discard_action_with_evaluation,
-        select_two_shanten_progress_post_call_discard, with_production_iishanten_continuation,
+        with_production_iishanten_continuation,
     };
     use crate::prospective_value::ProductionProspectiveValuator;
 
@@ -928,43 +878,16 @@ mod tests {
             );
             assert_eq!(production.comparison, candidate.progress_comparison);
             if let Some(ron_yaku) = production.ron_yaku {
-                assert_eq!(ron_yaku, candidate.progress.terminal_ron_yaku.verdict);
+                assert_eq!(ron_yaku, candidate.progress.selected_path_ron_yaku.verdict);
             }
         }
     }
 
-    // observation の all-terminal strict は production の helper
-    // ([`two_shanten_stay_call_terminal_ron_yaku`]) と同じ評価・同じ判定で、selected-path strict は
-    // その terminal の一部だけを見るので、all-terminal が `AtLeast` なら selected-path も `AtLeast`。
-    fn assert_the_all_terminal_strict_is_the_production_helper(
-        ctx: &GameContext,
-        actions: &[LegalAction],
+    // selected-path は all-terminal の一部だけを見る。
+    fn assert_all_terminal_at_least_implies_selected_path_at_least(
         observation: &TwoShantenStayCallObservation,
     ) {
-        let (_, targets) =
-            evaluate_call_decision_with_two_shanten_stay_calls(ctx, actions).unwrap();
-        assert_eq!(targets.len(), observation.candidates.len());
-        for (candidate, target) in observation.candidates.iter().zip(&targets) {
-            let TwoShantenStayCallSource::Evaluated(state) = &target.source else {
-                continue;
-            };
-            let selection = select_two_shanten_progress_post_call_discard(
-                ctx,
-                &state.post_call_tiles,
-                &state.post_call_melds,
-                &state.post_call_discards,
-            )
-            .unwrap();
-            assert_eq!(
-                candidate.progress.terminal_ron_yaku,
-                two_shanten_stay_call_terminal_ron_yaku(
-                    ctx,
-                    &state.post_call_tiles,
-                    &state.post_call_melds,
-                    &selection.evaluation,
-                    selection.expected_self_tsumo_value,
-                )
-            );
+        for candidate in &observation.candidates {
             if candidate.progress.terminal_ron_yaku.verdict == ProspectiveHanVerdict::AtLeast {
                 assert_eq!(
                     candidate.progress.selected_path_ron_yaku.verdict,
@@ -1338,7 +1261,7 @@ mod tests {
         assert!(observation.full_pass.is_some());
         assert!(candidate.full.progress_cohort.len() > 1);
         assert_eq!(
-            candidate.require_all_live_waits(),
+            candidate.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::Call
         );
         assert_eq!(
@@ -1349,11 +1272,7 @@ mod tests {
 
     #[test]
     fn a_call_with_yaku_on_every_live_wait_is_a_call_under_both_policies() {
-        assert_the_all_terminal_strict_is_the_production_helper(
-            &haku_context(),
-            &haku_actions(),
-            &HAKU_OBSERVATION,
-        );
+        assert_all_terminal_at_least_implies_selected_path_at_least(&HAKU_OBSERVATION);
         let candidate = only_candidate(&HAKU_OBSERVATION);
 
         assert_eq!(
@@ -1374,7 +1293,7 @@ mod tests {
         );
         assert!(!candidate.strict_ron_yaku_scopes_differ());
         assert_eq!(
-            candidate.require_all_live_waits(),
+            candidate.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::Call
         );
         assert_eq!(
@@ -1401,15 +1320,15 @@ mod tests {
         candidate.progress.terminal_ron_yaku.verdict = ProspectiveHanVerdict::Below;
 
         assert_eq!(
-            candidate.require_all_live_waits(),
+            candidate.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::BlockedByPartialYaku
         );
         assert_eq!(
             candidate.allow_partial_waits(),
             TwoShantenStayAllowPartialWaits::Call
         );
-        assert!(candidate.partial_yaku_policies_differ());
-        // selected-path strict は production policy を変えず、observation 上の結論だけが変わる。
+        assert!(!candidate.partial_yaku_policies_differ());
+        // production の selected-path strict は経路外の役なしでは止めない。
         assert_eq!(
             candidate.selected_path_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::Call
@@ -1421,6 +1340,7 @@ mod tests {
             TwoShantenStayRequireAllLiveWaits::BlockedByPartialYaku
         );
         assert!(!candidate.strict_ron_yaku_scopes_differ());
+        assert!(candidate.partial_yaku_policies_differ());
     }
 
     #[test]
@@ -1434,7 +1354,7 @@ mod tests {
         let actions = vec![pon(TANYAO_TARGET, TANYAO_PON_CONSUMED), LegalAction::None];
 
         let observation = observe_keeping_production(&ctx, &actions);
-        assert_the_all_terminal_strict_is_the_production_helper(&ctx, &actions, &observation);
+        assert_all_terminal_at_least_implies_selected_path_at_least(&observation);
         let candidate = only_candidate(&observation);
 
         // production も同じ strict 判定で片和了を鳴かない。
@@ -1455,7 +1375,7 @@ mod tests {
             }
         );
         assert_eq!(
-            candidate.require_all_live_waits(),
+            candidate.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::BlockedByPartialYaku
         );
         // 選ばれる将来打牌の経路上にも役なしの variant を含む terminal が残る。
@@ -1493,13 +1413,14 @@ mod tests {
         ];
 
         let observation = observe_keeping_production(&ctx, &actions);
-        assert_the_all_terminal_strict_is_the_production_helper(&ctx, &actions, &observation);
+        assert_all_terminal_at_least_implies_selected_path_at_least(&observation);
         let candidate = only_candidate(&observation);
 
-        // production は all-terminal strict のままなので、この候補を片和了として鳴かない。
+        // production は選択経路上に役があるため鳴く。
+        assert_eq!(observation.production_selected(), Some(&actions[0]));
         assert_eq!(
             observation.production_reason(),
-            Some(CallDecisionReason::YakuMissing)
+            Some(CallDecisionReason::EligibleTwoShantenStaySelfTsumo)
         );
         assert_the_progress_scope_matches_the_production(&observation);
         assert_eq!(
@@ -1522,7 +1443,7 @@ mod tests {
         );
         assert!(candidate.strict_ron_yaku_scopes_differ());
         assert_eq!(
-            candidate.require_all_live_waits(),
+            candidate.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::BlockedByPartialYaku
         );
         assert_eq!(
@@ -1557,7 +1478,7 @@ mod tests {
             ProspectiveHanVerdict::Unknown
         );
         assert_eq!(
-            candidate.require_all_live_waits(),
+            candidate.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::Unknown
         );
         assert_eq!(
@@ -1573,7 +1494,7 @@ mod tests {
         let mut call_higher = candidate.clone();
         call_higher.progress_comparison = CallIishantenComparison::CallHigher;
         assert_eq!(
-            call_higher.require_all_live_waits(),
+            call_higher.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::Unknown
         );
         assert_eq!(
@@ -1598,11 +1519,7 @@ mod tests {
     fn a_pass_not_lower_is_a_pass_under_both_policies_whatever_the_yaku() {
         let ctx = stay_context();
         let observation = observe_two_shanten_stay_calls(&ctx, &stay_actions());
-        assert_the_all_terminal_strict_is_the_production_helper(
-            &ctx,
-            &stay_actions(),
-            &observation,
-        );
+        assert_all_terminal_at_least_implies_selected_path_at_least(&observation);
 
         assert_eq!(observation.candidates.len(), 2);
         for candidate in &observation.candidates {
@@ -1623,7 +1540,7 @@ mod tests {
                 candidate.progress.terminal_ron_yaku.verdict = verdict;
                 candidate.progress.selected_path_ron_yaku.verdict = selected_path;
                 assert_eq!(
-                    candidate.require_all_live_waits(),
+                    candidate.all_terminal_require_all_live_waits(),
                     TwoShantenStayRequireAllLiveWaits::Pass
                 );
                 assert_eq!(
@@ -1671,7 +1588,7 @@ mod tests {
             }
         );
         assert_eq!(
-            source.require_all_live_waits(),
+            source.all_terminal_require_all_live_waits(),
             TwoShantenStayRequireAllLiveWaits::Pass
         );
         assert_eq!(
@@ -1689,8 +1606,8 @@ mod tests {
                 source.progress.selected_path_ron_yaku
             );
             assert_eq!(
-                candidate.require_all_live_waits(),
-                source.require_all_live_waits()
+                candidate.all_terminal_require_all_live_waits(),
+                source.all_terminal_require_all_live_waits()
             );
             assert_eq!(
                 candidate.selected_path_require_all_live_waits(),

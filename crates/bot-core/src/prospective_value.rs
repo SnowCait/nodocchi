@@ -782,7 +782,7 @@ pub(crate) struct ProductionProspectiveValuator<'a> {
     terminal_ron_yaku: Cell<Option<ProspectiveHanVerdict>>,
     // 畳んだ役の結論をテンパイごとにも memo へ載せるか。
     //
-    // 2→2 Call の selected-path strict 判定 (observation-only) だけが要求する値で、既定は載せない。
+    // 2→2 Call の selected-path strict 判定 だけが要求する値で、既定は載せない。
     // 載せるのは畳むために求めた結論そのものなので、点数計算は増えない。
     memoizes_terminal_ron_yaku: bool,
 }

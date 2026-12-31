@@ -39,7 +39,7 @@
 //! | 待ちと残枚数 | [`DiscardEvaluation::acceptance_after_discard`] / [`TenpaiWaitAvailability`] |
 //! | ロン可否 | [`TenpaiWaitAvailability::can_ron`] |
 //! | 役の有無 | [`evaluate_tenpai_hand_value`] |
-//! | 2向聴のまま鳴く Call の片和了 | [`two_shanten_stay_call_terminal_ron_yaku`] |
+//! | 2向聴のまま鳴く Call の片和了 | [`two_shanten_stay_call_terminal_ron_yakus`] |
 //! | threat に対する押し引き | [`decide_push_pull`] |
 //!
 //! 向聴・受け入れ・待ち・フリテン・役・点数をこの層で計算し直さない。
@@ -104,7 +104,7 @@
 //! AND 鳴いた後の最良打牌で effective shanten == 2
 //! AND 反応元の席が分かる
 //! AND Call 後2向聴の Progress value > Pass の2向聴 Progress value
-//! AND 選んだ鳴き後打牌の Progress terminal すべてで、生きた和了牌 variant すべてにロン役がある
+//! AND 選んだ鳴き後打牌の選択経路上の Progress terminal すべてで、生きた和了牌 variant すべてにロン役がある
 //! AND 鳴き後の選択打牌を既存 Push/Pull policy が Push と判定する
 //! ```
 //!
@@ -280,9 +280,9 @@
 //!
 //! ## 片和了 (`RequireAllLiveWaits`)
 //!
-//! Progress が `CallHigher` の候補だけ、選んだ鳴き後打牌の Progress terminal すべてで、生きた
+//! Progress が `CallHigher` の候補だけ、選んだ鳴き後打牌の選択経路上の Progress terminal すべてで、生きた
 //! 和了牌 variant すべてに hypothetical ロンで役があるかを判定する
-//! ([`two_shanten_stay_call_terminal_ron_yaku`])。terminal ごとの判定は即テンパイ Call の片和了
+//! ([`two_shanten_stay_call_terminal_ron_yakus`])。terminal ごとの判定は即テンパイ Call の片和了
 //! 禁止と同じロン baseline・同じ variant 規則で、結論は次のとおり。
 //!
 //! | 判定 | 結論 |
@@ -295,11 +295,9 @@
 //! memo で評価し直して畳む。`PassNotLower` / unknown の候補にはこの再評価も追加の点数計算も
 //! 行わない。semantic に同一な候補 (`Reused`) は先行候補の判定をそのまま複製する。
 //!
-//! 判定は Progress 評価が terminal scoring を通した terminal 全体を畳むので、1向聴 continuation の
-//! 将来打牌比較で最終的に選ばれない枝の terminal も含む保守的な判定になる (all-terminal strict)。
-//! production が実際に選ぶ将来打牌経路上の terminal だけに限定した判定 (selected-path strict) は
-//! Issue #355 で observation ([`crate::two_shanten_stay_call_observation`]) にだけ追加した。
-//! production は実戦 capture での再計測結果を見るまで all-terminal strict のまま使う。
+//! production が実際に選ぶ将来打牌経路上の terminal だけを対象とする (selected-path strict)。
+//! 比較のために評価しただけの枝は含めない。従来の all-terminal strict は observation
+//! ([`crate::two_shanten_stay_call_observation`]) の比較として残す。
 //!
 //! 片和了を許して Progress 値の結論をそのまま使う `AllowPartialWaits` は production へ接続せず、
 //! observation ([`crate::two_shanten_stay_call_observation`]) の counterfactual のまま残す。
@@ -462,7 +460,7 @@ use crate::discard_selection::{
     lookahead_inputs_with_own_future_draws, own_future_draws, post_call_discard_evaluations,
     select_best_iishanten_post_call_discard, select_best_two_shanten_post_call_discard,
     select_discard_action_with_evaluation, select_two_shanten_progress_post_call_discard,
-    two_shanten_progress_post_call_terminal_ron_yaku, with_production_iishanten_continuation,
+    two_shanten_progress_post_call_terminal_ron_yakus, with_production_iishanten_continuation,
 };
 use crate::kuikae::forbidden_discards_after_call;
 use crate::prospective_value::{ProductionProspectiveValuator, ProspectiveHanVerdict};
@@ -537,7 +535,7 @@ pub enum CallDecisionReason {
     /// continuation が評価したテンパイの確定打点と残り自摸機会が速度優先 policy を満たす。
     EligibleTwoShantenSpeed,
     /// 現在2向聴から鳴き後も2向聴のままで、Progress の self-tsumo 値が Pass より厳密に高く、選んだ
-    /// 鳴き後打牌の Progress terminal すべてで生きた和了牌 variant すべてにロン役がある。
+    /// 鳴き後打牌の選択経路上の Progress terminal すべてで生きた和了牌 variant すべてにロン役がある。
     EligibleTwoShantenStaySelfTsumo,
     /// 現在3向聴から鳴き後2向聴になり、Progress-only の self-tsumo 値が Pass より厳密に高い。
     EligibleThreeShantenSelfTsumo,
@@ -679,7 +677,7 @@ pub struct CallTwoShantenStaySelfTsumoDiagnostic {
     /// 鳴き後の選択打牌 ([`CallCandidateDiagnostic::post_call_discard`]) の Progress 値。
     pub call_expected_self_tsumo_value: Option<u64>,
     pub comparison: CallIishantenComparison,
-    /// 選んだ鳴き後打牌の Progress terminal すべてで、生きた和了牌 variant すべてに
+    /// 選んだ鳴き後打牌の選択経路上の Progress terminal すべてで、生きた和了牌 variant すべてに
     /// hypothetical ロンで役があるか。
     ///
     /// `comparison` が `CallHigher` の候補だけ判定し、それ以外の候補では判定しないので `None`。
@@ -2431,7 +2429,7 @@ fn apply_two_shanten_self_tsumo_policy(
 // 速度優先 policy は持たない。
 //
 // Progress が `CallHigher` の候補だけ、選んだ鳴き後打牌の Progress terminal に片和了が無いかを
-// strict に判定する ([`two_shanten_stay_call_terminal_ron_yaku`])。`PassNotLower` / unknown の
+// strict に判定する ([`two_shanten_stay_call_terminal_ron_yakus`])。`PassNotLower` / unknown の
 // 候補には判定のための再探索も追加の点数計算も行わない。semantic に同一な候補 (`Reused`) は
 // 先行候補の結論をそのまま複製し、同じ鳴き後 state を2回判定しない。
 fn apply_two_shanten_stay_self_tsumo_policy(
@@ -2448,14 +2446,14 @@ fn apply_two_shanten_stay_self_tsumo_policy(
         pass,
         timing,
         |inputs, evaluation, call_value| {
-            two_shanten_stay_call_terminal_ron_yaku(
+            let (_, selected_path) = two_shanten_stay_call_terminal_ron_yakus(
                 ctx,
                 &inputs.post_call_tiles,
                 &post_call_melds(ctx, &inputs.meld),
                 evaluation,
                 call_value,
-            )
-            .verdict
+            );
+            selected_path.verdict
         },
     );
 }
@@ -2790,7 +2788,7 @@ impl TwoShantenStayCallTerminalRonYaku {
     };
 }
 
-/// `現在2向聴 → 2向聴のまま` の Call で選んだ鳴き後打牌について、Progress terminal すべてで生きた
+/// `現在2向聴 → 2向聴のまま` の Call で選んだ鳴き後打牌について、選択経路上の Progress terminal すべてで生きた
 /// 和了牌 variant すべてに hypothetical ロンで役があるか。
 ///
 /// terminal ごとの判定は即テンパイ Call の片和了禁止と同じ ([`live_ron_wait_yaku_reason`])。
@@ -2801,32 +2799,41 @@ impl TwoShantenStayCallTerminalRonYaku {
 /// 評価し直した値が `call_value` と一致しない場合は別の terminal 集合を見た可能性があるので
 /// `Unknown` にする。役ありだと推測しない。
 ///
-/// 集約するのは Progress 評価が terminal scoring を通した terminal 全体で、1向聴 continuation の
-/// 将来打牌比較で最終的に選ばれない枝の terminal も含む保守的な判定になる (all-terminal strict)。
-/// 選ばれる将来打牌の経路上の terminal だけの判定 (selected-path strict) は observation だけが
-/// 同じ評価から回収し ([`crate::two_shanten_stay_call_observation`])、この helper は求めない。
-pub(crate) fn two_shanten_stay_call_terminal_ron_yaku(
+/// production の selected-path strict と observation の all-terminal strict を同じ評価から回収する。
+/// 戻り値は (all-terminal, selected-path)。Progress 値が未確定なら selected-path も Unknown。
+pub(crate) fn two_shanten_stay_call_terminal_ron_yakus(
     ctx: &GameContext,
     post_call_tiles: &[TileId],
     post_call_melds: &[Meld],
     evaluation: &DiscardEvaluation,
     call_value: Option<u64>,
-) -> TwoShantenStayCallTerminalRonYaku {
-    let (reproduced, verdict) = two_shanten_progress_post_call_terminal_ron_yaku(
+) -> (
+    TwoShantenStayCallTerminalRonYaku,
+    TwoShantenStayCallTerminalRonYaku,
+) {
+    let yakus = two_shanten_progress_post_call_terminal_ron_yakus(
         ctx,
         post_call_tiles,
         post_call_melds,
         evaluation,
     );
-    let reproduces_value = reproduced == call_value;
-    TwoShantenStayCallTerminalRonYaku {
+    let reproduces_value = yakus.value == call_value;
+    let judged = |verdict| TwoShantenStayCallTerminalRonYaku {
         verdict: if reproduces_value {
             verdict
         } else {
             ProspectiveHanVerdict::Unknown
         },
         reproduces_value,
-    }
+    };
+    (
+        judged(yakus.all_terminals),
+        judged(if yakus.value.is_some() {
+            yakus.selected_path
+        } else {
+            ProspectiveHanVerdict::Unknown
+        }),
+    )
 }
 
 // reaction 元の次巡から自分の次の自摸までに山から引かれる枚数。観測できない席や自家打牌は
@@ -3055,7 +3062,7 @@ fn ron_wait_yaku(ctx: &GameContext, hands: &TenpaiCompletedHands) -> Vec<CallWai
 /// 「その牌でロンした場合に役があるか」だけを見る。生きた variant が1つも無い場合は `None`。
 ///
 /// `現在2向聴 → 2向聴のまま` の Call が、Progress terminal へ片和了の strict 判定を当てはめる
-/// ために使う ([`two_shanten_stay_call_terminal_ron_yaku`])。
+/// ために使う ([`two_shanten_stay_call_terminal_ron_yakus`])。
 pub(crate) fn live_ron_wait_yaku_reason(
     ctx: &GameContext,
     hands: &TenpaiCompletedHands,
@@ -7431,14 +7438,14 @@ mod tests {
             |inputs, evaluation, call_value| {
                 judged += 1;
                 verdict.unwrap_or_else(|| {
-                    two_shanten_stay_call_terminal_ron_yaku(
+                    let (_, selected_path) = two_shanten_stay_call_terminal_ron_yakus(
                         ctx,
                         &inputs.post_call_tiles,
                         &post_call_melds(ctx, &inputs.meld),
                         evaluation,
                         call_value,
-                    )
-                    .verdict
+                    );
+                    selected_path.verdict
                 })
             },
         );

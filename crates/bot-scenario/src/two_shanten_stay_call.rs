@@ -4,8 +4,8 @@
 //! 観測そのものは [`bot_core::observe_two_shanten_stay_calls`] が行い、ここは単一局面と capture
 //! 全体の集計・整形だけを持つ。production の鳴き判断は変わらず、表示のために比較をやり直さない。
 //!
-//! production は Progress の Call / Pass 比較・all-terminal strict の `RequireAllLiveWaits`・鳴き後
-//! Push/Pull で 2→2 を判断する。Full scope・selected-path strict の `RequireAllLiveWaits`・
+//! production は Progress の Call / Pass 比較・selected-path strict の `RequireAllLiveWaits`・鳴き後
+//! Push/Pull で 2→2 を判断する。Full scope・all-terminal strict の `RequireAllLiveWaits`・
 //! `AllowPartialWaits` は observation-only のまま並べる。
 
 use std::collections::BTreeMap;
@@ -96,9 +96,9 @@ fn definition_lines() -> Vec<String> {
          run the search stats and the strict ron yaku come from)"
             .to_string(),
         "  partial-yaku: policies on the progress conclusion; RequireAllLiveWaits on the \
-         all-terminal strict ron yaku is the production policy (a production call also needs the \
-         post-call push/pull), RequireAllLiveWaits on the selected-path strict ron yaku is an \
-         observation-only comparison, and AllowPartialWaits stays a counterfactual; none of them \
+         all-terminal strict ron yaku is an observation-only comparison, RequireAllLiveWaits on the \
+         selected-path strict ron yaku is the production policy (a production call also needs \
+         the post-call push/pull), and AllowPartialWaits stays a counterfactual; none of them \
          feeds back into production; the progress call / pass values and comparison stay the \
          tsumo self-tsumo values; strict ron yaku judges every live winning-tile variant with the \
          hypothetical ron baseline the immediate tenpai call YakuMissing uses (ron availability / \
@@ -107,11 +107,10 @@ fn definition_lines() -> Vec<String> {
          progress conclusion as is (a no-yaku variant is already a non-winning draw in the tsumo \
          value)"
             .to_string(),
-        "  strict ron yaku terminals: all-terminal (production) folds every terminal the selected \
+        "  strict ron yaku terminals: all-terminal (observation only) folds every terminal the selected \
          post-call discard's progress value scored, including the terminals of future discards \
-         the one-shanten continuation compares but does not select; selected-path (observation \
-         only) folds only the terminals on the future discards the continuation actually \
-         selects; both come from one re-evaluation of the selected post-call discard, and \
+         the one-shanten continuation compares but does not select; selected-path (production) \
+         folds only the terminals on the future discards the continuation actually selects; both come from one re-evaluation of the selected post-call discard, and \
          selected-path reads that evaluation's searched branches without searching or scoring \
          again"
             .to_string(),
@@ -218,20 +217,20 @@ fn format_candidate(
     ));
     lines.push(format!("  {PARTIAL_YAKU_HEADER}"));
     lines.push(format!(
-        "    all-terminal strict ron yaku (production policy input, hypothetical ron baseline, \
+        "    all-terminal strict ron yaku (observation only, hypothetical ron baseline, \
          observation run): {}",
         format_terminal_ron_yaku(candidate, candidate.progress.terminal_ron_yaku)
     ));
     lines.push(format!(
-        "    selected-path strict ron yaku (observation only, same evaluation): {}",
+        "    selected-path strict ron yaku (production policy input, same evaluation): {}",
         format_terminal_ron_yaku(candidate, candidate.progress.selected_path_ron_yaku)
     ));
     lines.push(format!(
-        "    RequireAllLiveWaits (production policy, all-terminal): {}",
-        require_all_live_waits_label(candidate.require_all_live_waits())
+        "    RequireAllLiveWaits (observation only, all-terminal): {}",
+        require_all_live_waits_label(candidate.all_terminal_require_all_live_waits())
     ));
     lines.push(format!(
-        "    selected-path RequireAllLiveWaits (observation only): {}",
+        "    selected-path RequireAllLiveWaits (production policy): {}",
         require_all_live_waits_label(candidate.selected_path_require_all_live_waits())
     ));
     lines.push(format!(
@@ -280,7 +279,7 @@ fn format_candidate(
     lines
 }
 
-const PARTIAL_YAKU_HEADER: &str = "partial-yaku (progress; RequireAllLiveWaits = production policy on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = observation only, AllowPartialWaits = counterfactual)";
+const PARTIAL_YAKU_HEADER: &str = "partial-yaku (progress; RequireAllLiveWaits = observation only on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = production policy, AllowPartialWaits = counterfactual)";
 
 // production が同じ候補に下した結論。observation はこの結論を読むだけで変えない。
 fn format_production_candidate(
@@ -437,9 +436,9 @@ struct Summary {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PartialYakuCounts {
     candidates: usize,
-    /// production policy が読む all-terminal strict の役の結論。
+    /// observation-only の all-terminal strict の役の結論。
     all_terminals: VerdictCounts,
-    /// observation-only の selected-path strict の役の結論。
+    /// production policy が読む selected-path strict の役の結論。
     selected_path: VerdictCounts,
     /// all-terminal strict の結論 (行) から selected-path strict の結論 (列) への遷移。
     /// 行も列も [`VERDICTS`] の順。
@@ -511,7 +510,8 @@ impl PartialYakuCounts {
         self.all_terminals.count(all_terminals);
         self.selected_path.count(selected_path);
         self.transitions[verdict_index(all_terminals)][verdict_index(selected_path)] += 1;
-        self.require_all.count(candidate.require_all_live_waits());
+        self.require_all
+            .count(candidate.all_terminal_require_all_live_waits());
         self.selected_path_require_all
             .count(candidate.selected_path_require_all_live_waits());
         if candidate.allow_partial_waits() == TwoShantenStayAllowPartialWaits::Call {
@@ -765,18 +765,18 @@ fn format_partial_yaku(counts: &PartialYakuCounts) -> Vec<String> {
         ]
     };
     let mut lines = vec![
-        "Progress call > pass partial-yaku policy (candidates; RequireAllLiveWaits = production \
-         policy on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = \
-         observation only, AllowPartialWaits = counterfactual)"
+        "Progress call > pass partial-yaku policy (candidates; RequireAllLiveWaits = observation \
+         only on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = \
+         production policy, AllowPartialWaits = counterfactual)"
             .to_string(),
         format!("  candidates: {}", counts.candidates),
-        "  all-terminal strict ron yaku (production policy input; hypothetical ron baseline, as \
+        "  all-terminal strict ron yaku (observation only; hypothetical ron baseline, as \
          the immediate tenpai call YakuMissing):"
             .to_string(),
     ];
     lines.extend(verdict_counts(&counts.all_terminals));
     lines.push(
-        "  selected-path strict ron yaku (observation only; same ron baseline, only the \
+        "  selected-path strict ron yaku (production policy input; same ron baseline, only the \
          terminals on the future discards the continuation selects):"
             .to_string(),
     );
@@ -794,9 +794,9 @@ fn format_partial_yaku(counts: &PartialYakuCounts) -> Vec<String> {
                 .join(", ")
         ));
     }
-    lines.push("  RequireAllLiveWaits (production policy, all-terminal):".to_string());
+    lines.push("  RequireAllLiveWaits (observation only, all-terminal):".to_string());
     lines.extend(require_all_counts(&counts.require_all));
-    lines.push("  selected-path RequireAllLiveWaits (observation only):".to_string());
+    lines.push("  selected-path RequireAllLiveWaits (production policy):".to_string());
     lines.extend(require_all_counts(&counts.selected_path_require_all));
     lines.extend([
         "  AllowPartialWaits (counterfactual):".to_string(),
@@ -870,9 +870,9 @@ fn format_difference_candidate(
 
 fn format_policy_conclusions(candidate: &TwoShantenStayCallCandidate) -> String {
     format!(
-        "    RequireAllLiveWaits (production, all-terminal): {}, selected-path \
-         RequireAllLiveWaits (observation only): {}, AllowPartialWaits (counterfactual): {}",
-        require_all_live_waits_label(candidate.require_all_live_waits()),
+        "    RequireAllLiveWaits (observation only, all-terminal): {}, selected-path \
+         RequireAllLiveWaits (production policy): {}, AllowPartialWaits (counterfactual): {}",
+        require_all_live_waits_label(candidate.all_terminal_require_all_live_waits()),
         require_all_live_waits_label(candidate.selected_path_require_all_live_waits()),
         allow_partial_waits_label(candidate.allow_partial_waits()),
     )
@@ -1317,10 +1317,10 @@ mod tests {
         assert_eq!(
             partial_yaku_lines(&output),
             [
-                "    all-terminal strict ron yaku (production policy input, hypothetical ron baseline, observation run): AtLeast (all live variants >= 1 han)",
-                "    selected-path strict ron yaku (observation only, same evaluation): AtLeast (all live variants >= 1 han)",
-                "    RequireAllLiveWaits (production policy, all-terminal): Call",
-                "    selected-path RequireAllLiveWaits (observation only): Call",
+                "    all-terminal strict ron yaku (observation only, hypothetical ron baseline, observation run): AtLeast (all live variants >= 1 han)",
+                "    selected-path strict ron yaku (production policy input, same evaluation): AtLeast (all live variants >= 1 han)",
+                "    RequireAllLiveWaits (observation only, all-terminal): Call",
+                "    selected-path RequireAllLiveWaits (production policy): Call",
                 "    AllowPartialWaits (counterfactual): Call",
             ]
         );
@@ -1341,23 +1341,23 @@ mod tests {
         assert_eq!(
             partial_yaku_lines(&output),
             [
-                "    all-terminal strict ron yaku (production policy input, hypothetical ron baseline, observation run): Below (contains a no-yaku live variant)",
-                "    selected-path strict ron yaku (observation only, same evaluation): Below (contains a no-yaku live variant)",
-                "    RequireAllLiveWaits (production policy, all-terminal): Blocked (partial yaku)",
-                "    selected-path RequireAllLiveWaits (observation only): Blocked (partial yaku)",
+                "    all-terminal strict ron yaku (observation only, hypothetical ron baseline, observation run): Below (contains a no-yaku live variant)",
+                "    selected-path strict ron yaku (production policy input, same evaluation): Below (contains a no-yaku live variant)",
+                "    RequireAllLiveWaits (observation only, all-terminal): Blocked (partial yaku)",
+                "    selected-path RequireAllLiveWaits (production policy): Blocked (partial yaku)",
                 "    AllowPartialWaits (counterfactual): Call",
             ]
         );
     }
 
     #[test]
-    fn a_no_yaku_terminal_off_the_selected_path_blocks_only_the_production_policy() {
-        // production は all-terminal strict のまま YakuMissing で鳴かない。selected-path strict は
-        // 選ばれる将来打牌の経路上の terminal だけを見るので、observation 上は Call になる。
+    fn a_no_yaku_terminal_off_the_selected_path_blocks_only_all_terminal_strict() {
+        // production は selected-path strict で鳴く。旧 all-terminal strict は Blocked。
         let output = format_scenario_observation(&resolve(SELECTED_PATH_PON));
 
         assert!(
-            output.contains("  selected: none\n  reason: YakuMissing"),
+            output
+                .contains("  selected: Pon 4s <- 4s 4s\n  reason: EligibleTwoShantenStaySelfTsumo"),
             "{output}"
         );
         assert!(
@@ -1367,10 +1367,10 @@ mod tests {
         assert_eq!(
             partial_yaku_lines(&output),
             [
-                "    all-terminal strict ron yaku (production policy input, hypothetical ron baseline, observation run): Below (contains a no-yaku live variant)",
-                "    selected-path strict ron yaku (observation only, same evaluation): AtLeast (all live variants >= 1 han)",
-                "    RequireAllLiveWaits (production policy, all-terminal): Blocked (partial yaku)",
-                "    selected-path RequireAllLiveWaits (observation only): Call",
+                "    all-terminal strict ron yaku (observation only, hypothetical ron baseline, observation run): Below (contains a no-yaku live variant)",
+                "    selected-path strict ron yaku (production policy input, same evaluation): AtLeast (all live variants >= 1 han)",
+                "    RequireAllLiveWaits (observation only, all-terminal): Blocked (partial yaku)",
+                "    selected-path RequireAllLiveWaits (production policy): Call",
                 "    AllowPartialWaits (counterfactual): Call",
             ]
         );
@@ -1504,7 +1504,7 @@ mod tests {
             "  undetermined (either scope unknown): 2",
             "  selected post-call discard: same 2, different 1, unavailable 0",
             "Production decision (candidates)\n  selected: 0\n  reasons: PassSelfTsumoNotLower 3",
-            "Progress call > pass partial-yaku policy (candidates; RequireAllLiveWaits = production policy on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = observation only, AllowPartialWaits = counterfactual)\n  candidates: 0",
+            "Progress call > pass partial-yaku policy (candidates; RequireAllLiveWaits = observation only on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = production policy, AllowPartialWaits = counterfactual)\n  candidates: 0",
             "All-terminal vs selected-path strict ron yaku differences (progress call > pass candidates) (0)",
             "RequireAllLiveWaits vs AllowPartialWaits differences (0)",
             "Flipped conclusions (showing up to 10 of 0)",
@@ -1825,11 +1825,11 @@ mod tests {
 
         let output = format_capture_comparison(1, 2, &requests);
         for expected in [
-            "Progress call > pass partial-yaku policy (candidates; RequireAllLiveWaits = production policy on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = observation only, AllowPartialWaits = counterfactual)\n  candidates: 6\n  all-terminal strict ron yaku (production policy input; hypothetical ron baseline, as the immediate tenpai call YakuMissing):\n    all live variants >= 1 han: 1\n    contains no-yaku live variant: 4\n    unknown: 1\n  selected-path strict ron yaku (observation only; same ron baseline, only the terminals on the future discards the continuation selects):\n    all live variants >= 1 han: 3\n    contains no-yaku live variant: 1\n    unknown: 2\n  all-terminal -> selected-path strict ron yaku:\n    AtLeast -> AtLeast 1, Below 0, Unknown 0\n    Below -> AtLeast 2, Below 1, Unknown 1\n    Unknown -> AtLeast 0, Below 0, Unknown 1\n  RequireAllLiveWaits (production policy, all-terminal):\n    call: 1\n    blocked by partial yaku: 4\n    unknown: 1\n  selected-path RequireAllLiveWaits (observation only):\n    call: 3\n    blocked by partial yaku: 1\n    unknown: 2\n  AllowPartialWaits (counterfactual):\n    call: 6\n",
-            "All-terminal vs selected-path strict ron yaku differences (progress call > pass candidates) (3)\n  synthetic.jsonl  request_id=1  #1 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000070, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Below (contains a no-yaku live variant) -> selected-path AtLeast (all live variants >= 1 han)\n    RequireAllLiveWaits (production, all-terminal): Blocked (partial yaku), selected-path RequireAllLiveWaits (observation only): Call, AllowPartialWaits (counterfactual): Call\n  synthetic.jsonl  request_id=1  #2 Pon 1m <- 1m 1m  reused_from=#1\n",
-            "  synthetic.jsonl  request_id=2  #1 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000085, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Below (contains a no-yaku live variant) -> selected-path Unknown\n    RequireAllLiveWaits (production, all-terminal): Blocked (partial yaku), selected-path RequireAllLiveWaits (observation only): Unknown, AllowPartialWaits (counterfactual): Call\n\n",
-            "RequireAllLiveWaits vs AllowPartialWaits differences (5)\n  synthetic.jsonl  request_id=1  #1 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000070, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Below (contains a no-yaku live variant), selected-path AtLeast (all live variants >= 1 han)\n    RequireAllLiveWaits (production, all-terminal): Blocked (partial yaku), selected-path RequireAllLiveWaits (observation only): Call, AllowPartialWaits (counterfactual): Call\n",
-            "  synthetic.jsonl  request_id=2  #0 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000080, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Unknown, selected-path Unknown\n    RequireAllLiveWaits (production, all-terminal): Unknown, selected-path RequireAllLiveWaits (observation only): Unknown, AllowPartialWaits (counterfactual): Call\n",
+            "Progress call > pass partial-yaku policy (candidates; RequireAllLiveWaits = observation only on the all-terminal strict ron yaku, selected-path RequireAllLiveWaits = production policy, AllowPartialWaits = counterfactual)\n  candidates: 6\n  all-terminal strict ron yaku (observation only; hypothetical ron baseline, as the immediate tenpai call YakuMissing):\n    all live variants >= 1 han: 1\n    contains no-yaku live variant: 4\n    unknown: 1\n  selected-path strict ron yaku (production policy input; same ron baseline, only the terminals on the future discards the continuation selects):\n    all live variants >= 1 han: 3\n    contains no-yaku live variant: 1\n    unknown: 2\n  all-terminal -> selected-path strict ron yaku:\n    AtLeast -> AtLeast 1, Below 0, Unknown 0\n    Below -> AtLeast 2, Below 1, Unknown 1\n    Unknown -> AtLeast 0, Below 0, Unknown 1\n  RequireAllLiveWaits (observation only, all-terminal):\n    call: 1\n    blocked by partial yaku: 4\n    unknown: 1\n  selected-path RequireAllLiveWaits (production policy):\n    call: 3\n    blocked by partial yaku: 1\n    unknown: 2\n  AllowPartialWaits (counterfactual):\n    call: 6\n",
+            "All-terminal vs selected-path strict ron yaku differences (progress call > pass candidates) (3)\n  synthetic.jsonl  request_id=1  #1 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000070, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Below (contains a no-yaku live variant) -> selected-path AtLeast (all live variants >= 1 han)\n    RequireAllLiveWaits (observation only, all-terminal): Blocked (partial yaku), selected-path RequireAllLiveWaits (production policy): Call, AllowPartialWaits (counterfactual): Call\n  synthetic.jsonl  request_id=1  #2 Pon 1m <- 1m 1m  reused_from=#1\n",
+            "  synthetic.jsonl  request_id=2  #1 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000085, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Below (contains a no-yaku live variant) -> selected-path Unknown\n    RequireAllLiveWaits (observation only, all-terminal): Blocked (partial yaku), selected-path RequireAllLiveWaits (production policy): Unknown, AllowPartialWaits (counterfactual): Call\n\n",
+            "RequireAllLiveWaits vs AllowPartialWaits differences (3)\n  synthetic.jsonl  request_id=1  #3 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000090, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Below (contains a no-yaku live variant), selected-path Below (contains a no-yaku live variant)\n    RequireAllLiveWaits (observation only, all-terminal): Blocked (partial yaku), selected-path RequireAllLiveWaits (production policy): Blocked (partial yaku), AllowPartialWaits (counterfactual): Call\n",
+            "  synthetic.jsonl  request_id=2  #0 Pon 1m <- 1m 1m\n    progress: selected 1m, call 0.000080, pass 0.000050, call > pass\n    strict ron yaku: all-terminal Unknown, selected-path Unknown\n    RequireAllLiveWaits (observation only, all-terminal): Unknown, selected-path RequireAllLiveWaits (production policy): Unknown, AllowPartialWaits (counterfactual): Call\n",
         ] {
             assert!(output.contains(expected), "{expected}\n{output}");
         }
