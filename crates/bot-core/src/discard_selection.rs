@@ -3158,56 +3158,22 @@ pub(crate) fn select_two_shanten_progress_post_call_discard_observed(
     }
 }
 
-/// 鳴き後も2向聴の打牌候補1件の Progress 値を、terminal の役の有無も畳む評価器で求める。
-///
-/// `現在2向聴 → Call → 2向聴のまま` の片和了 strict 判定
-/// ([`crate::call_decision::two_shanten_stay_call_terminal_ron_yaku`]) だけが通る。
-///
-/// 値は [`select_two_shanten_progress_post_call_discard_observed`] が候補ごとに求める Progress 値と
-/// 同じ helper・同じ continuation で、評価器が terminal scoring を通したテンパイの役を
-/// 即テンパイ Call と同じロン baseline で畳む点だけが違う
-/// ([`ProductionProspectiveValuator::terminal_ron_yaku_verdict`])。探索内の memo はこの候補1件
-/// だけで作るので、terminal はどれもこの評価の中で1回以上 scoring を通る。
-pub(crate) fn two_shanten_progress_post_call_terminal_ron_yaku(
-    context: &GameContext,
-    tiles: &[TileId],
-    melds: &[Meld],
-    evaluation: &DiscardEvaluation,
-) -> (Option<u64>, ProspectiveHanVerdict) {
-    let valuator = ProductionProspectiveValuator::new_with_hand_state(context, Some(melds))
-        .collecting_terminal_ron_yaku(true);
-    let inputs = with_production_iishanten_continuation(lookahead_inputs(
-        context,
-        tiles,
-        &valuator,
-        LookaheadDiagnosticScope::None,
-    ));
-    let value = bot_logic::two_shanten_progress_self_tsumo_value_for_candidate(&inputs, evaluation);
-    (value, valuator.terminal_ron_yaku_verdict())
-}
-
 /// 鳴き後も2向聴の打牌候補1件の Progress 値と、terminal の役の2つの集約。
 ///
-/// observation-only の [`two_shanten_progress_post_call_terminal_ron_yakus`] が返す。
+/// production と observation が共有する [`two_shanten_progress_post_call_terminal_ron_yakus`] が返す。
 pub(crate) struct PostCallTerminalRonYakus {
     pub(crate) value: Option<u64>,
     /// 評価器が terminal scoring を通したテンパイ全体の結論。
-    /// [`two_shanten_progress_post_call_terminal_ron_yaku`] と同じ値。
+    /// 旧 production の判定を observation で比較するための値。
     pub(crate) all_terminals: ProspectiveHanVerdict,
     /// そのうち1向聴 continuation の既存比較が選んだ将来打牌の経路上にある terminal だけの結論。
     /// 対象の terminal が1件も無い場合は `Unknown`。
     pub(crate) selected_path: ProspectiveHanVerdict,
 }
 
-/// [`two_shanten_progress_post_call_terminal_ron_yaku`] と同じ評価1回から、terminal 全体の役の
-/// 結論に加えて、選ばれる将来打牌の経路上の terminal だけの結論 (selected-path) も回収する。
-///
-/// `現在2向聴 → Call → 2向聴のまま` の observation ([`crate::two_shanten_stay_call_observation`])
-/// だけが通り、production の鳴き判断は通らない。
-///
-/// Progress 値・探索・terminal scoring は [`two_shanten_progress_post_call_terminal_ron_yaku`] と
-/// 同じで、terminal 全体の結論も同じになる。違いは次の2つだけで、どちらも追加の探索も点数計算も
-/// 行わない。
+/// 鳴き後打牌1件の Progress 値と、terminal 全体および選ばれる将来打牌経路上の役の
+/// 結論を同じ評価1回から回収する。production は selected-path strict を使い、observation は両方を比較する。
+/// 探索・terminal scoring を増やさず、次の方法で selected-path の結論を畳む。
 ///
 /// - 評価器が畳む役の結論を、テンパイごとにも memo へ載せる
 ///   ([`ProductionProspectiveValuator::memoizing_terminal_ron_yaku`])

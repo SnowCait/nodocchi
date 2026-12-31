@@ -70,7 +70,7 @@ policy には使いません。`Summary` にも同じ値、比較結果、鳴き
 待つ2向聴 state の Progress 値 (`pass progress`) で、Full は production では評価しません。
 `two-shanten stay comparison` の読み方は `two-shanten comparison` と同じで、速度優先 policy は
 ありません。`two-shanten stay ron yaku (RequireAllLiveWaits)` は、`call higher` の候補だけが持つ
-片和了の strict 判定で、選んだ鳴き後打牌の Progress terminal すべてで生きた和了牌 variant すべてに
+片和了の strict 判定で、選んだ鳴き後打牌の選択経路上の Progress terminal すべてで生きた和了牌 variant すべてに
 ロン役があれば `yaku on every live variant`、役なしの variant があれば `no-yaku live variant`
 (`reason: YakuMissing`)、確定できなければ `unknown` (`reason: HandValueUnknown`) です。比較で
 落ちた候補は判定しないので `not evaluated` です。両方を通った候補だけが鳴き後の押し引きへ進み、
