@@ -435,10 +435,10 @@ selected-path RequireAllLiveWaits:   Progress が call > pass AND 選ばれる�
 AllowPartialWaits:                   Progress が call > pass
 ```
 
-- **`RequireAllLiveWaits`** は、即テンパイ Call の `YakuMissing` と同じ hypothetical Ron baseline で、全 live variant に役があることを要求します。production では `Below` を `YakuMissing`、`Unknown` を `HandValueUnknown` として鳴きません。terminal ごとの判定は即テンパイ Call と同じ helper を通り、Ron baseline (`damaten_baseline_context`) で既存 scoring (`evaluate_tenpai_hand_value`) を評価して `HandValueOutcome` を読みます。
+- **all-terminal / selected-path 共通の `RequireAllLiveWaits` 判定規則** は、即テンパイ Call の `YakuMissing` と同じ hypothetical Ron baseline で、全 live variant に役があることを要求します。terminal ごとの判定は即テンパイ Call と同じ helper を通り、Ron baseline (`damaten_baseline_context`) で既存 scoring (`evaluate_tenpai_hand_value`) を評価して `HandValueOutcome` を読みます。
 - **`AllowPartialWaits`** (counterfactual) は、Progress self-tsumo value の Tsumo semantics をそのまま使います。役なし variant は non-winning draw です。Progress 値の terminal scoring は役なし variant を0点の和了として加算せず、既存 self-tsumo evaluator どおり和了できない牌として扱うので、その上から別の補正はしません。役なし variant で値を水増ししているわけではありません。
 
-- **selected-path `RequireAllLiveWaits`** (production policy) は、判定規則は all-terminal strict と同じで、対象の terminal を選ばれる将来打牌経路上のものに限ります (下の「対象の terminal 集合」)。
+- **selected-path `RequireAllLiveWaits`** (production policy) は、判定規則は all-terminal strict と同じで、対象の terminal を選ばれる将来打牌経路上のものに限ります (下の「対象の terminal 集合」)。production では `Below` を `YakuMissing`、`Unknown` を `HandValueUnknown` として鳴きません。
 
 Progress の Call / Pass 値・`call > pass` / `pass >= call`・鳴き後打牌の選択・Full の観測は、どの policy でも変わりません。
 
@@ -507,7 +507,7 @@ Candidate #0 Chi 8m <- 6m 7m
 - `full evaluated` はドラ差 gate を通って Full 追加評価を行った2候補です。`none` の場合、Full の Call 値は `unknown (full gate not fired)` などになります。
 - `partial-yaku` は [片和了 policy](#片和了-policy) です。`all-terminal strict ron yaku` と `RequireAllLiveWaits (observation only, all-terminal)` が observation-only の比較、`selected-path` の2行が production と同じ判定、`AllowPartialWaits` が counterfactual です。Progress が `pass >= call` の候補は strict ron yaku に関係なくどの policy でも `Pass` です。
 
-代表 fixture は5つあります。`two_shanten_stay_call_chi_dora_gate.json` はドラ差 gate が発火して Full の Call 値が確定し、Progress と Full で鳴き後打牌が変わる局面、`two_shanten_stay_call_pon_chi.json` は同じ牌への Pon と Chi がどちらも 2→2 になり、gate が発火しないので Full の結論が unknown になる局面です。`two_shanten_stay_call_haku_pon.json` は白ポンで Progress が `call > pass`、strict ron yaku が `AtLeast` なので両 policy とも `Call` になり、production も `EligibleTwoShantenStaySelfTsumo` で鳴く局面、`two_shanten_stay_call_tanyao_pon.json` は断幺頼みの 7p ポンで Progress が `call > pass` でも strict ron yaku が `Below` になり、`RequireAllLiveWaits` だけが `Blocked (partial yaku)` になる (production は `YakuMissing` で鳴かない) 局面で、選ばれる将来打牌経路上にも役なしの variant が残るので selected-path strict も `Below` です。`two_shanten_stay_call_selected_path_pon.json` は同じく断幺頼みの 4s ポンで、1向聴 continuation が比べて選ばなかった打牌の枝 (么九牌を残す枝) にだけ役なしの terminal があり、all-terminal strict は `Below`、selected-path strict は `AtLeast` (production は `EligibleTwoShantenStaySelfTsumo` で鳴く) になる局面です。
+代表 fixture は5つあります。`two_shanten_stay_call_chi_dora_gate.json` はドラ差 gate が発火して Full の Call 値が確定し、Progress と Full で鳴き後打牌が変わる局面、`two_shanten_stay_call_pon_chi.json` は同じ牌への Pon と Chi がどちらも 2→2 になり、gate が発火しないので Full の結論が unknown になる局面です。`two_shanten_stay_call_haku_pon.json` は白ポンで Progress が `call > pass`、両方の strict ron yaku が `AtLeast` なので3つの policy とも `Call` になり、production も `EligibleTwoShantenStaySelfTsumo` で鳴く局面、`two_shanten_stay_call_tanyao_pon.json` は断幺頼みの 7p ポンで Progress が `call > pass` でも選ばれる将来打牌経路上にも役なしの variant が残るため両方の strict ron yaku が `Below` になり、all-terminal と selected-path の `RequireAllLiveWaits` がともに `Blocked (partial yaku)`、`AllowPartialWaits` が `Call` になる (production は `YakuMissing` で鳴かない) 局面です。`two_shanten_stay_call_selected_path_pon.json` は同じく断幺頼みの 4s ポンで、1向聴 continuation が比べて選ばなかった打牌の枝 (么九牌を残す枝) にだけ役なしの terminal があり、all-terminal strict は `Below`、selected-path strict は `AtLeast` (production は `EligibleTwoShantenStaySelfTsumo` で鳴く) になる局面です。
 
 #### capture 全体の集計
 
@@ -527,7 +527,7 @@ request 単位と候補単位を分けて表示します。
 | `Production decision` | 候補 | production が採用した対象候補数と、対象候補の production の理由ごとの件数 |
 | `Call / Pass conclusion` | 候補 | scope ごとの `call > pass` / `pass >= call` / `unknown` と unknown の原因 |
 | `Progress vs full` | 候補 | 結論の一致 (`same`) / 反転 (`flipped`) / どちらか unknown、選択打牌の一致 / 不一致 |
-| `Progress call > pass partial-yaku policy` | 候補 | Progress が `call > pass` の候補を母数に、all-terminal strict ron yaku (observation only) と selected-path strict ron yaku (production policy input) それぞれの `all live variants >= 1 han` / `contains no-yaku live variant` / `unknown`、all-terminal → selected-path の遷移 (`AtLeast` / `Below` / `Unknown` の3x3)、`RequireAllLiveWaits` (production policy, all-terminal) と selected-path `RequireAllLiveWaits` (observation only) それぞれの `call` / `blocked by partial yaku` / `unknown`、`AllowPartialWaits` (counterfactual) の `call` |
+| `Progress call > pass partial-yaku policy` | 候補 | Progress が `call > pass` の候補を母数に、all-terminal strict ron yaku (observation only) と selected-path strict ron yaku (production policy input) それぞれの `all live variants >= 1 han` / `contains no-yaku live variant` / `unknown`、all-terminal → selected-path の遷移 (`AtLeast` / `Below` / `Unknown` の3x3)、`RequireAllLiveWaits` (observation only, all-terminal) と selected-path `RequireAllLiveWaits` (production policy) それぞれの `call` / `blocked by partial yaku` / `unknown`、`AllowPartialWaits` (counterfactual) の `call` |
 | `All-terminal vs selected-path strict ron yaku differences` | 候補 | Progress が `call > pass` で、all-terminal strict と selected-path strict の結論が違う候補の全件。capture・`request_id`・候補 index・Chi / Pon と鳴いた牌 / 晒した牌、先行候補の複製なら `reused_from=#N`、Progress の選択打牌・Call 値・Pass 値・比較、2つの strict ron yaku、all-terminal / selected-path (production policy) / `AllowPartialWaits` の結論 |
 | `RequireAllLiveWaits vs AllowPartialWaits differences` | 候補 | production policy と `AllowPartialWaits` の結論が違う候補の全件。表示する項目は上と同じ |
 | `Latency` | request / 評価した候補 | Pass は request 単位、Call は評価した候補単位 (複製した候補を除く) の count / median / p95 / max。request ごとの Pass + Call の逐次合計も並べる |
