@@ -107,7 +107,7 @@ pub(crate) struct DiscardActionSelection {
     /// 値は既存 [`decide_permanent_furiten_reach_timing`] の結論そのもので、この field のために
     /// timing policy を複製しない。
     pub tenpai_reach_timing: Option<ReachTimingDiagnostic>,
-    /// 通常打牌後が1・2向聴の場合に、通常打牌選択で既に求めた合法な同向聴維持候補の1手評価。
+    /// 通常打牌後が0〜2向聴の場合に、通常打牌選択で既に求めた合法な同向聴維持候補の1手評価。
     ///
     /// 元の候補順を保ち、別の安全候補集合に絞って既存の1手比較で選ぶために再利用する。
     /// 通常打牌の選択そのものには影響しない。
@@ -1075,7 +1075,7 @@ fn selection_from_legal_evaluations(
     let best_shanten_evaluations = evaluation
         .as_ref()
         .map(DiscardEvaluation::min_shanten_after_discard)
-        .filter(|shanten| matches!(shanten, 1 | 2))
+        .filter(|shanten| matches!(shanten, 0..=2))
         .map(|shanten| {
             legal
                 .evaluations

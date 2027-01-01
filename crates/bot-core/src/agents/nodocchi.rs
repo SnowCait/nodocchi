@@ -5691,6 +5691,94 @@ mod tests {
     }
 
     #[test]
+    fn reach_fold_preserves_tenpai_with_genbutsu() {
+        // 実戦ログ 7a2e68ce-b2d2-400d-b0f6-3798dadee6ed / request 424。
+        // 2p は現物だが七対子を一向聴に戻し、9s は現物のまま赤5m単騎を維持する。
+        let hand = [16, 40, 43, 45, 46, 79, 84, 85, 90, 91, 105, 120, 121];
+        let drawn = 78;
+        let actions: Vec<_> = hand
+            .iter()
+            .copied()
+            .chain([drawn])
+            .map(dahai)
+            .chain([LegalAction::Reach])
+            .collect();
+        let rivers = [
+            vec![130, 112, 65, 133, 29, 39, 1, 80, 96, 30, 75, 28],
+            vec![35, 37, 115, 135, 107, 9, 56, 8, 98, 42, 27, 68],
+            vec![109, 64, 102, 119, 18, 31, 34, 10, 5, 97, 47],
+            vec![127, 72, 38, 0, 124, 33, 24, 32, 12, 134, 73],
+        ];
+        let visible: Vec<_> = hand
+            .iter()
+            .copied()
+            .chain([drawn, 17])
+            .chain(rivers.iter().flatten().copied())
+            .map(tile)
+            .collect();
+        for safe_tenpai in [true, false] {
+            let mut rivers = rivers.clone();
+            if !safe_tenpai {
+                // 9s を他家の河へ移し、見え枚数を変えず現物だけ外す。
+                rivers[0][8] = 107;
+                rivers[1][4] = 96;
+            }
+            let ctx = GameContext::from_parts_with_table_state(
+                Some(tile(drawn)),
+                hand.iter().copied().map(tile).collect(),
+                vec![tile(17)],
+                TileType::wind_from_seat_index(1),
+                TileType::wind_from_seat_index(2),
+                visible.clone(),
+                Some(2),
+                Some(0),
+                rivers.map(|river| river.into_iter().map(tile).collect()),
+                [false, true, false, false],
+            )
+            .with_history_furiten_facts(bot_logic::HistoryFuritenFacts {
+                same_turn: Some(false),
+                riichi_missed_win: Some(false),
+            })
+            .with_table_state_facts(crate::context::TableStateFacts {
+                remaining_tiles: Some(23),
+                honba: Some(0),
+                kyotaku_points: Some(1000),
+                scores: Some([23200, 11300, 31100, 33400]),
+                kyoku: Some(1),
+            });
+            assert_eq!(
+                is_genbutsu_for_all_reached(tile(105).tile_type(), &ctx),
+                safe_tenpai
+            );
+            assert!(is_genbutsu_for_all_reached(tile(40).tile_type(), &ctx));
+            assert_eq!(
+                select_defense_fallback_action(&ctx, &actions),
+                Some(&dahai(40))
+            );
+            let diagnostic = diagnose_matching_act(&ctx, &actions);
+            let candidates = &diagnostic.normal_discard.as_ref().unwrap().candidates;
+            for (id, shanten) in [(40, 1), (105, 0)] {
+                let candidate = candidates
+                    .iter()
+                    .find(|candidate| candidate.evaluation.discard == tile(id).tile_type())
+                    .unwrap();
+                assert_eq!(candidate.evaluation.min_shanten_after_discard(), shanten);
+            }
+            let decision = diagnostic.push_pull_decision.unwrap();
+            assert_eq!(decision.mode, PushPullMode::Fold);
+            assert_eq!(decision.reason, PushPullReason::WeakTenpaiAgainstReach);
+            assert_eq!(
+                diagnostic.selected_action,
+                dahai(if safe_tenpai { 105 } else { 40 })
+            );
+            assert_eq!(
+                diagnostic.selected_source,
+                AgentActionSource::DefenseFallback(DefenseFallbackKind::Genbutsu)
+            );
+        }
+    }
+
+    #[test]
     fn weak_tenpai_push_against_a_caution_matches_every_entry_point() {
         let late_discards = [96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107];
         let ctx = open_hand_context_with_meld_count(
@@ -5806,6 +5894,74 @@ mod tests {
                 .collect::<Vec<LegalAction>>(),
             vec![dahai(32)]
         );
+    }
+
+    #[test]
+    fn combined_threat_fold_preserves_iishanten_with_hard_safe_tile() {
+        let actions = open_hand_fold_actions();
+        for shared_safe in [true, false] {
+            // 9m は全対象に安全だが二向聴に戻る。北を切れば一向聴を維持する。
+            // 北がリーチ者の現物だけの場合は従来どおり9mを切る。
+            let open_hand_discards = if shared_safe {
+                &[33, 122][..]
+            } else {
+                &[33][..]
+            };
+            let ctx = combined_threat_fold_context(&[33, 121], open_hand_discards);
+            let targets = combined_threat_defense_targets_from_context(&ctx);
+            assert!(crate::combined_defense::is_safe_against_all_threats(
+                tile(32).tile_type(),
+                &targets,
+                &ctx
+            ));
+            assert_eq!(
+                crate::combined_defense::is_safe_against_all_threats(
+                    tile(OPEN_HAND_FOLD_DRAWN).tile_type(),
+                    &targets,
+                    &ctx
+                ),
+                shared_safe
+            );
+            assert_eq!(
+                select_combined_threat_defense_fallback_action_with_kind(&ctx, &actions, &targets),
+                Some((&dahai(32), CombinedDefenseCategory::SafeAgainstAllThreats))
+            );
+            let diagnostic = diagnose_matching_act(&ctx, &actions);
+            let candidates = &diagnostic.normal_discard.as_ref().unwrap().candidates;
+            for (id, shanten) in [(32, 2), (OPEN_HAND_FOLD_DRAWN, 1)] {
+                let candidate = candidates
+                    .iter()
+                    .find(|candidate| candidate.evaluation.discard == tile(id).tile_type())
+                    .unwrap();
+                assert_eq!(candidate.evaluation.min_shanten_after_discard(), shanten);
+            }
+            let decision = diagnostic.push_pull_decision.unwrap();
+            assert_eq!(decision.mode, PushPullMode::Fold);
+            assert_eq!(
+                decision.reason,
+                PushPullReason::IishantenAgainstCombinedThreat
+            );
+            let expected = dahai(if shared_safe {
+                OPEN_HAND_FOLD_DRAWN
+            } else {
+                32
+            });
+            assert_eq!(diagnostic.selected_action, expected);
+            assert_eq!(
+                diagnostic.selected_source,
+                AgentActionSource::CombinedThreatDefenseFallback(
+                    CombinedDefenseCategory::SafeAgainstAllThreats
+                )
+            );
+            assert_eq!(
+                diagnostic
+                    .combined_defense
+                    .selected
+                    .unwrap()
+                    .selected_action,
+                expected
+            );
+        }
     }
 
     #[test]

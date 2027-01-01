@@ -411,7 +411,7 @@ exact model が使うロン不能牌もこの `Riichi` の根拠と同じで、�
 
 ## fallback と source of truth
 
-selection は production selector が source of truth です。diagnostics は同じ selector の結果を `selected` として表示し、`act()` と `diagnose()` で別の防御ロジックを持ちません。リーチ者ごとの exact evidence も、選択に使ったものと同じ evaluation を表示します。`Push` では通常打牌の優先順を変えず、`Fold` のときだけ該当 threat 用 fallback を先に試します。Riichi threat の一向聴 Fold 時はリーチ者数によらず[全リーチ者への共通現物による一向聴維持](push-pull.md#リーチに対する一向聴-fold-時の現物維持)を優先します。副露脅威単独の一向聴では、[安全な代替打牌](push-pull.md#副露脅威単独の一向聴における-exact-rt-と安全な代替打牌) を通常の防御 fallback より優先する例外があります。副露脅威単独の二向聴 Fold でも従来の hard-safe 打牌が向聴を戻す場合は、hard-safe な二向聴維持候補を優先します。
+selection は production selector が source of truth です。diagnostics は同じ selector の結果を `selected` として表示し、`act()` と `diagnose()` で別の防御ロジックを持ちません。リーチ者ごとの exact evidence も、選択に使ったものと同じ evaluation を表示します。`Push` では通常打牌の優先順を変えず、`Fold` のときだけ該当 threat 用 fallback を先に試します。Riichi threat の聴牌・一向聴 Fold 時はリーチ者数によらず[全リーチ者への共通現物による同向聴維持](push-pull.md#リーチに対する聴牌一向聴-fold-時の現物維持)を優先します。Combined threat の一向聴 Fold 時も[全対象への hard-safe な一向聴維持](push-pull.md#combined-threat-の一向聴-fold-時の安全牌維持)を優先します。副露脅威単独の一向聴では、[安全な代替打牌](push-pull.md#副露脅威単独の一向聴における-exact-rt-と安全な代替打牌) を通常の防御 fallback より優先する例外があります。副露脅威単独の二向聴 Fold でも従来の hard-safe 打牌が向聴を戻す場合は、hard-safe な二向聴維持候補を優先します。
 
 ## 防御候補の ordering
 
