@@ -14,10 +14,7 @@
 //! 局面全体を戻す。action 選択は [`select_open_hand_defense_fallback_action_with_kind`] が source of
 //! truth で、[`OpenHandDefenseDiagnostic`] はその結果を写すだけにする。
 
-use crate::action::{
-    DahaiCandidateOrdering, LegalAction, prefer_black_five_for_action,
-    preferred_dahai_action_for_type,
-};
+use crate::action::{DahaiCandidateOrdering, LegalAction, prefer_black_five_for_action};
 use crate::context::GameContext;
 use crate::defense::{
     DahaiRonRiskVector, HonorSafetyRank, OpponentHonorValue, PlayerRonRiskEvidence,
@@ -29,7 +26,7 @@ use crate::defense::{
     suited_dahai_actions_by_safety_with, suited_safety_evidence_for_players, suji_safety_rank_for,
     suji_safety_rank_for_players,
 };
-use crate::discard_selection::select_best_one_step_evaluation;
+use crate::discard_selection::select_best_one_step_dahai_matching;
 use crate::open_hand_threat::{OpenHandThreatAssessment, classify_open_hand_threats};
 use crate::threat::{PlayerThreatFacts, player_threat_facts_from_context};
 use bot_logic::{DiscardEvaluation, TileType};
@@ -445,19 +442,6 @@ fn evaluate_open_hand_defense_with_risk<'a>(
     }
 }
 
-// 通常打牌選択で評価済みの候補から、安全条件を満たす最善の1手評価を選ぶ。
-fn select_best_open_hand_candidate<'a>(
-    legal_actions: &'a [LegalAction],
-    evaluations: &[DiscardEvaluation],
-    is_safe: impl Fn(&LegalAction, TileType) -> bool,
-) -> Option<&'a LegalAction> {
-    let best = select_best_one_step_evaluation(evaluations.iter().filter(|evaluation| {
-        preferred_dahai_action_for_type(legal_actions, evaluation.discard)
-            .is_some_and(|action| is_safe(action, evaluation.discard))
-    }))?;
-    preferred_dahai_action_for_type(legal_actions, best.discard)
-}
-
 /// 副露脅威単独の二向聴 Fold。従来の防御選択が hard-safe で向聴を戻す場合だけ、
 /// 同じ安全性で二向聴を維持できる候補に置き換える。
 pub(crate) fn evaluate_two_shanten_open_hand_defense<'a>(
@@ -473,10 +457,11 @@ pub(crate) fn evaluate_two_shanten_open_hand_defense<'a>(
         && !two_shanten_evaluations
             .iter()
             .any(|candidate| candidate.discard == tile.tile_type())
-        && let Some(action) =
-            select_best_open_hand_candidate(legal_actions, two_shanten_evaluations, |_, tile| {
-                is_ron_safe_for_all_open_hand_targets(tile, targets, context)
-            })
+        && let Some(action) = select_best_one_step_dahai_matching(
+            legal_actions,
+            two_shanten_evaluations,
+            |_, tile| is_ron_safe_for_all_open_hand_targets(tile, targets, context),
+        )
     {
         evaluation.selected = Some((action, OpenHandDefenseCategory::SafeAgainstAllTargets));
     }
@@ -533,8 +518,10 @@ impl<'a> OpenHandIishantenSafety<'a> {
         iishanten_evaluations: &[DiscardEvaluation],
     ) -> OpenHandDefenseEvaluation<'a> {
         let select = |category| {
-            select_best_open_hand_candidate(legal_actions, iishanten_evaluations, |action, tile| {
-                match category {
+            select_best_one_step_dahai_matching(
+                legal_actions,
+                iishanten_evaluations,
+                |action, tile| match category {
                     OpenHandDefenseCategory::SafeAgainstAllTargets => {
                         is_ron_safe_for_all_open_hand_targets(tile, &self.targets, context)
                     }
@@ -542,8 +529,8 @@ impl<'a> OpenHandIishantenSafety<'a> {
                         self.exact_zero_risk(action) == Some(true)
                     }
                     _ => false,
-                }
-            })
+                },
+            )
             .map(|action| (action, category))
         };
 
