@@ -446,9 +446,14 @@ mod tests {
 
     #[test]
     fn discard_response_respects_tsumogiri_and_red_tile_variants() {
-        // The real engine's seed 800 initial hand contains normal 5s (89),
-        // red 5s (88) and a drawn normal 5s (91), all legal discards.
-        let mut game = GameState::new(2, false, Some(800), 0, GameRule::default_tenhou());
+        // Deal red 5s (88) and normal 5s (89) to the dealer, then draw
+        // normal 5s (91) as the 53rd tile. Avoid depending on the shuffle RNG.
+        let mut wall: Vec<u8> = (0..riichienv_core::types::TILES_4P as u8).collect();
+        wall.swap(0, 88);
+        wall.swap(1, 89);
+        wall.swap(52, 91);
+        let mut game = GameState::new(2, true, Some(0), 0, GameRule::default_tenhou());
+        game._initialize_round(0, 0, 0, 0, Some(wall), None);
         let observation = observation_for_seat(&mut game, 0);
         assert_eq!(observation.drawn_tile, Some(91));
         let candidates = action_candidates(&observation).unwrap();
