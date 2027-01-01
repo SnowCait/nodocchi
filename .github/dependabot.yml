@@ -24,6 +24,7 @@ updates:
           - "*"
         exclude-patterns:
           - "nostr-sdk"
+          - "riichienv-core"
         update-types:
           - "minor"
           - "patch"
