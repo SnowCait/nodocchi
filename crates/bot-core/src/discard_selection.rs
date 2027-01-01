@@ -22,8 +22,8 @@ use crate::offense_value::{
 };
 use crate::prospective_value::{
     ProductionProspectiveValuator, ProspectiveHanVerdict, ProspectiveLookaheadDiagnostic,
-    continuation_han_verdict, evaluate_prospective_lookahead_value, fold_ron_yaku,
-    scored_han_verdict, selected_path_terminal_ron_yaku,
+    continuation_han_verdict, direct_progress_ron_yaku, evaluate_prospective_lookahead_value,
+    fold_ron_yaku, scored_han_verdict, selected_path_terminal_ron_yaku,
 };
 use crate::reach_policy::{
     ReachTimingDiagnostic, decide_permanent_furiten_reach_timing, evaluates_named_yakuman_damaten,
@@ -2983,6 +2983,7 @@ pub(crate) struct PostCallIishantenSelection {
     /// 判定は選択に使った探索そのものから回収するので、候補を2回探索しない。要求しなかった場合は
     /// `None`。
     pub continuation_han: Option<ProspectiveHanVerdict>,
+    pub direct_ron_yaku: Option<ProspectiveHanVerdict>,
 }
 
 /// 鳴き後も1向聴の打牌候補を、通常打牌と同じ forward/self-tsumo semantics で選ぶ。
@@ -3000,6 +3001,7 @@ pub(crate) fn select_best_iishanten_post_call_discard(
     melds: &[Meld],
     evaluations: &[DiscardEvaluation],
     required_han: Option<u8>,
+    check_direct_ron_yaku: bool,
 ) -> Option<PostCallIishantenSelection> {
     let valuator = ProductionProspectiveValuator::new_with_hand_state(context, Some(melds))
         .collecting_han_floor(required_han.is_some());
@@ -3013,10 +3015,14 @@ pub(crate) fn select_best_iishanten_post_call_discard(
     ));
     let mut metrics: Vec<ForwardMetrics> = Vec::with_capacity(evaluations.len());
     let mut verdicts: Vec<Option<ProspectiveHanVerdict>> = Vec::with_capacity(evaluations.len());
+    let mut progress_draws = Vec::new();
     for evaluation in evaluations {
         if evaluation.min_shanten_after_discard() != IISHANTEN_SHANTEN {
             metrics.push(ForwardMetrics::default());
             verdicts.push(None);
+            if check_direct_ron_yaku {
+                progress_draws.push(Vec::new());
+            }
             continue;
         }
         // 集計値と枝を同じ探索から受け取る。翻数を要求されない場合も探索は1回で同じ値になる。
@@ -3026,12 +3032,29 @@ pub(crate) fn select_best_iishanten_post_call_discard(
             continuation_han_verdict(&valuator, tiles, evaluation, &lookahead, required_han)
         }));
         metrics.push(candidate_metrics);
+        if check_direct_ron_yaku {
+            progress_draws.push(
+                lookahead
+                    .draws
+                    .into_iter()
+                    .filter(|draw| draw.transition == bot_logic::DrawTransition::Progress)
+                    .collect(),
+            );
+        }
     }
     let index = best_discard_selection_index_with_forward_metrics(evaluations, &metrics)?;
     Some(PostCallIishantenSelection {
         evaluation: evaluations[index].clone(),
         forward_metrics: metrics[index],
         continuation_han: verdicts[index],
+        direct_ron_yaku: check_direct_ron_yaku.then(|| {
+            direct_progress_ron_yaku(
+                &valuator,
+                tiles,
+                &evaluations[index],
+                &progress_draws[index],
+            )
+        }),
     })
 }
 

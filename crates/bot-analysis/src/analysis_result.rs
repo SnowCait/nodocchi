@@ -1163,6 +1163,7 @@ mod tests {
                     pass_expected_self_tsumo_value: Some(378_060_000),
                     call_expected_self_tsumo_value: Some(41_069_000),
                     comparison: CallIishantenComparison::PassNotLower,
+                    direct_ron_yaku: None,
                     speed: CallTwoShantenSpeedDiagnostic {
                         own_future_draws: Some(8),
                         han: None,

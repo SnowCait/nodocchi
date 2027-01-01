@@ -3616,6 +3616,7 @@ mod tests {
                     | CallDecisionReason::EligibleIishantenSelfTsumo
                     | CallDecisionReason::EligibleTwoShantenSelfTsumo
                     | CallDecisionReason::EligibleTwoShantenSpeed
+                    | CallDecisionReason::EligibleTwoShantenNearValue
                     | CallDecisionReason::EligibleTwoShantenStaySelfTsumo
                     | CallDecisionReason::EligibleThreeShantenSelfTsumo
                     | CallDecisionReason::EligibleThreeShantenSpeed

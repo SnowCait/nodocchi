@@ -705,6 +705,10 @@ fn format_call_two_shanten_self_tsumo(
             call_iishanten_comparison_label(comparison.comparison)
         ),
         format!(
+            "    direct progress ron yaku: {}",
+            call_two_shanten_speed_han_label(comparison.direct_ron_yaku)
+        ),
+        format!(
             "    two-shanten speed: draws {} / han {} -> {}",
             format_optional_count(comparison.speed.own_future_draws),
             call_two_shanten_speed_han_label(comparison.speed.han),

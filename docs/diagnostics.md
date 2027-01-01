@@ -92,6 +92,10 @@ Progress / Full の2つの scope と片和了 policy の counterfactual は
 変えたことを表し、`call reason` は `EligibleTwoShantenSpeed` になります。他家リーチ時の鳴きは
 この policy でも上書きしません。
 
+`direct progress ron yaku` は明確な脅威がない2→1候補で、鳴き後に選ぶ打牌の直後の Progress ツモで
+選ばれる聴牌の全生き待ちにロン役があるかを示します。手変わり先は対象外です。Pass が正の値で
+Call がその95%以上、判定が `at least` の場合は `EligibleTwoShantenNearValue` として成立します。
+
 現在3向聴から Chi / Pon 後の最良打牌で2向聴になる候補には、production が比較した
 `three-shanten self-tsumo` を表示します。Call は鳴き後2向聴の Progress-only value、Pass は次の
 自摸を待つ3向聴 state の Progress-only value で、どちらも `3向聴 → Progress → 2向聴 → Progress

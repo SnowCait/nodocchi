@@ -515,6 +515,47 @@ fn terminal_ron_yaku_verdict_of(reason: CallDecisionReason) -> ProspectiveHanVer
     }
 }
 
+/// 選んだ鳴き後打牌の直後の Progress ツモだけについて、全生き待ちのロン役を判定する。
+/// 既存探索が選んだ次打牌と即テンパイ Call の役判定を使い、手変わりの先は評価しない。
+pub(crate) fn direct_progress_ron_yaku(
+    valuator: &ProductionProspectiveValuator,
+    tiles: &[TileId],
+    evaluation: &DiscardEvaluation,
+    draws: &[DrawLookaheadDiagnostic],
+) -> ProspectiveHanVerdict {
+    let Some((concealed, discarded)) = prospective_branch_root_tiles(tiles, evaluation) else {
+        return ProspectiveHanVerdict::Unknown;
+    };
+    let mut verdict = None;
+    for variant in draws.iter().flat_map(|draw| &draw.variants) {
+        if variant.remaining == 0 {
+            continue;
+        }
+        let Some(next) = variant.next_discard.as_ref() else {
+            return ProspectiveHanVerdict::Unknown;
+        };
+        let Some((concealed, discarded)) =
+            prospective_branch_tiles_after_draw(&concealed, &discarded, variant.drawn_tile, next)
+        else {
+            return ProspectiveHanVerdict::Unknown;
+        };
+        let tenpai = ProspectiveTenpai {
+            concealed_tiles: &concealed,
+            acceptance: &next.acceptance_after_discard,
+            discarded_tiles: &discarded,
+        };
+        let Some(facts) = valuator.tenpai_facts(&tenpai) else {
+            return ProspectiveHanVerdict::Unknown;
+        };
+        verdict = fold_ron_yaku(
+            verdict,
+            live_ron_wait_yaku_reason(valuator.context, &facts.hands)
+                .map(terminal_ron_yaku_verdict_of),
+        );
+    }
+    verdict.unwrap_or(ProspectiveHanVerdict::Unknown)
+}
+
 /// 2向聴 Progress 評価の1向聴 continuation 1件について、既存比較が選んだ将来打牌の経路上にある
 /// terminal だけで、生きた和了牌 variant すべてに hypothetical ロンで役があるかを畳む。
 ///
