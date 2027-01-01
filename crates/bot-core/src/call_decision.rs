@@ -4221,6 +4221,205 @@ mod tests {
             .sum()
     }
 
+    // 234m / 678m Chi を持つ手で 3s を Pon する。中張牌の形だけを差し替え、
+    // 鳴き後の実際の打牌選択・探索が選ぶテンパイのロン役判定を確認する。
+    fn tanyao_two_shanten_case(hand: &[u8]) -> PostCallIishantenCase {
+        let melds = vec![
+            Meld::new(MeldKind::Chi, tiles(&[4, 8, 12]), Some(tile(4))),
+            Meld::new(MeldKind::Chi, tiles(&[20, 24, 28]), Some(tile(20))),
+        ];
+        let ctx = two_shanten_reaction_context_with_melds(hand, melds, 82, Some(1), Some(40));
+        post_call_iishanten_case(ctx, &pon_action(82, &[80, 81]))
+    }
+
+    #[test]
+    fn direct_ron_yaku_checks_all_live_waits_of_the_selected_progress_terminals() {
+        for (hand, expected) in [
+            (
+                [80, 81, 40, 48, 92, 100, 116],
+                ProspectiveHanVerdict::AtLeast,
+            ),
+            ([80, 81, 40, 44, 89, 96, 116], ProspectiveHanVerdict::Below),
+        ] {
+            let case = tanyao_two_shanten_case(&hand);
+            let selection = select_best_iishanten_post_call_discard(
+                &case.ctx,
+                &case.tiles,
+                &case.melds,
+                &case.evaluations,
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(selection.evaluation.min_shanten_after_discard(), 1);
+            let valuator = case.valuator();
+            let lookahead = production_post_call_lookahead(
+                &case.ctx,
+                &case.tiles,
+                &valuator,
+                &selection.evaluation,
+            );
+            let direct = direct_progress_terminals(&case.tiles, &selection.evaluation, &lookahead);
+            assert!(!direct.is_empty());
+            let mut present = false;
+            let mut absent = false;
+            let mut mixed = false;
+            for (concealed, discarded, acceptance) in direct {
+                let mut visible = case.ctx.visible_tiles().to_vec();
+                visible.extend(discarded);
+                let hands =
+                    tenpai_completed_hands(&concealed, &case.melds, acceptance, None, &visible)
+                        .unwrap();
+                let waits = ron_wait_yaku(&case.ctx, &hands);
+                let has_yaku = waits
+                    .iter()
+                    .any(|wait| wait.is_live() && wait.yaku == CallWaitYaku::Present);
+                let no_yaku = waits
+                    .iter()
+                    .any(|wait| wait.is_live() && wait.yaku == CallWaitYaku::Absent);
+                present |= has_yaku;
+                absent |= no_yaku;
+                mixed |= has_yaku && no_yaku;
+            }
+            assert!(present);
+            assert_eq!(absent, expected == ProspectiveHanVerdict::Below);
+            assert_eq!(mixed, expected == ProspectiveHanVerdict::Below);
+            assert_eq!(selection.direct_ron_yaku, Some(expected), "{hand:?}");
+        }
+    }
+
+    #[test]
+    fn direct_ron_yaku_ignores_no_yaku_terminals_after_same_shanten_draws() {
+        // 35p 68s の1向聴から直接進行した聴牌にはタンヤオがあるが、
+        // 手変わり先には役なしの生き待ちがある。
+        let case = tanyao_two_shanten_case(&[80, 81, 44, 52, 92, 100, 116]);
+        let selection = select_best_iishanten_post_call_discard(
+            &case.ctx,
+            &case.tiles,
+            &case.melds,
+            &case.evaluations,
+            None,
+            true,
+        )
+        .unwrap();
+        // 既存の selected-path 判定で、実際に選ばれた手変わり先に役なし待ちがあることを確認する。
+        let valuator =
+            ProductionProspectiveValuator::new_with_hand_state(&case.ctx, Some(&case.melds))
+                .collecting_terminal_ron_yaku(true)
+                .memoizing_terminal_ron_yaku(true);
+        let lookahead = production_post_call_lookahead(
+            &case.ctx,
+            &case.tiles,
+            &valuator,
+            &selection.evaluation,
+        );
+        let (concealed, discarded) =
+            prospective_branch_root_tiles(&case.tiles, &selection.evaluation).unwrap();
+        let same_has_no_yaku = lookahead
+            .draws_with(DrawTransition::SameShanten)
+            .flat_map(|draw| &draw.variants)
+            .filter(|variant| variant.remaining > 0)
+            .any(|variant| {
+                let (Some(next), Some(downstream)) = (&variant.next_discard, &variant.downstream)
+                else {
+                    return false;
+                };
+                crate::prospective_value::selected_path_terminal_ron_yaku(
+                    &valuator,
+                    &bot_logic::TwoShantenProgressContinuation {
+                        concealed_tiles: &concealed,
+                        discarded_tiles: &discarded,
+                        drawn_tile: variant.drawn_tile,
+                        next_discard: next,
+                        draws: &downstream.draws,
+                    },
+                ) == Some(ProspectiveHanVerdict::Below)
+            });
+        assert!(same_has_no_yaku);
+        assert_eq!(
+            selection.direct_ron_yaku,
+            Some(ProspectiveHanVerdict::AtLeast)
+        );
+    }
+
+    #[test]
+    fn direct_ron_yaku_is_unknown_when_no_progress_terminal_can_be_judged() {
+        // 東 Pon + 678m Chi + 3s Pon。場風・自風が不明の場合と、24p 68s の
+        // 全進行ツモが見え牌になっている場合を、それぞれ実際の探索へ通す。
+        for exhausted in [false, true] {
+            let hand = tiles(&[80, 81, 40, 48, 92, 100, 116]);
+            let melds = vec![
+                Meld::new(MeldKind::Pon, tiles(&[108, 109, 110]), Some(tile(108))),
+                Meld::new(MeldKind::Chi, tiles(&[20, 24, 28]), Some(tile(20))),
+            ];
+            let mut visible = hand.clone();
+            visible.push(tile(82));
+            visible.extend(melds.iter().flat_map(|meld| meld.tiles().iter().copied()));
+            if exhausted {
+                for id in (40..52).chain(92..104) {
+                    let seen = tile(id);
+                    if !visible.contains(&seen) {
+                        visible.push(seen);
+                    }
+                }
+            }
+            let wind = exhausted.then(|| TileType::new(EAST).unwrap());
+            let ctx = GameContext::from_parts_with_melds(
+                None,
+                hand,
+                vec![],
+                wind,
+                wind,
+                visible,
+                Some(0),
+                Some(0),
+                [vec![], vec![tile(82)], vec![], vec![]],
+                [false; 4],
+                [melds, vec![], vec![], vec![]],
+            )
+            .with_reaction_source_player(Some(1))
+            .with_table_state_facts(crate::context::TableStateFacts {
+                remaining_tiles: Some(40),
+                ..Default::default()
+            });
+            let case = post_call_iishanten_case(ctx, &pon_action(82, &[80, 81]));
+            // 西を切ると 24p 68s の1向聴。この形の進行ツモが尽きていることを確認する。
+            let evaluations = if exhausted {
+                std::slice::from_ref(
+                    case.evaluations
+                        .iter()
+                        .find(|e| e.discard == tile(116).tile_type())
+                        .unwrap(),
+                )
+            } else {
+                &case.evaluations
+            };
+            let selection = select_best_iishanten_post_call_discard(
+                &case.ctx,
+                &case.tiles,
+                &case.melds,
+                evaluations,
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(selection.evaluation.min_shanten_after_discard(), 1);
+            let valuator = case.valuator();
+            let lookahead = production_post_call_lookahead(
+                &case.ctx,
+                &case.tiles,
+                &valuator,
+                &selection.evaluation,
+            );
+            let direct = direct_progress_terminals(&case.tiles, &selection.evaluation, &lookahead);
+            assert_eq!(direct.is_empty(), exhausted);
+            assert_eq!(
+                selection.direct_ron_yaku,
+                Some(ProspectiveHanVerdict::Unknown)
+            );
+        }
+    }
+
     #[test]
     fn the_two_shanten_speed_han_covers_the_whole_call_continuation() {
         // 3翻判定の対象は、Call 側 ExpectedSelfTsumoValue が評価した terminal 全体。直接到達
@@ -4574,9 +4773,9 @@ mod tests {
     }
 
     #[test]
-    fn the_two_shanten_speed_policy_does_not_override_an_opponent_reach() {
-        // 他家リーチ時は速度優先 policy でも鳴かない。判定は従来どおり OpponentReached で、
-        // 高打点・残り自摸の材料も評価しない。
+    fn the_two_shanten_speed_and_near_value_policies_do_not_override_an_opponent_reach() {
+        // 他家リーチ時は速度優先・僅差のどちらの policy でも鳴かない。判定は従来どおり
+        // OpponentReached で、比較やロン役の材料も評価しない。
         let ctx = reached_two_shanten_reaction_context(
             &TWO_SHANTEN_CALL_PON_HAND,
             TWO_SHANTEN_CALL_PON_TARGET,
@@ -7058,6 +7257,90 @@ mod tests {
             Meld::new(MeldKind::Pon, tiles(&[128, 129, 130]), Some(tile(128))),
         ];
         threatened_reaction_context(hand, melds, target, remaining_tiles)
+    }
+
+    #[test]
+    fn direct_ron_yaku_is_not_requested_for_actionable_open_hand_threats() {
+        use crate::open_hand_threat::OpenHandThreatLevel;
+        // 判定に必要な実牌姿と Call 値は既存評価から取得する。残り自摸8回なので
+        // 速度優先条件は対象外。比較に同じ値の Pass を渡し、僅差条件だけを確認する。
+        let base = valued_two_shanten_reaction_context(
+            &TWO_SHANTEN_CALL_PON_HAND,
+            TWO_SHANTEN_CALL_PON_TARGET,
+            Some(1),
+            Some(32),
+        );
+        let action = pon_action(TWO_SHANTEN_CALL_PON_TARGET, &TWO_SHANTEN_CALL_PON_CONSUMED);
+        for level in [
+            OpenHandThreatLevel::None,
+            OpenHandThreatLevel::Caution,
+            OpenHandThreatLevel::Danger,
+        ] {
+            let melds = match level {
+                OpenHandThreatLevel::Caution => danger_open_hand_melds()[..1].to_vec(),
+                OpenHandThreatLevel::Danger => danger_open_hand_melds(),
+                _ => vec![],
+            };
+            let mut discards = base.discards().clone();
+            if level == OpenHandThreatLevel::Caution {
+                discards[2] = tiles(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+            }
+            let mut visible = base.visible_tiles().to_vec();
+            visible.extend(melds.iter().flat_map(|meld| meld.tiles().iter().copied()));
+            visible.extend(discards[2].iter().copied());
+            let ctx = GameContext::from_parts_with_melds(
+                None,
+                base.hand_tiles().to_vec(),
+                vec![],
+                base.round_wind(),
+                base.seat_wind(),
+                visible,
+                Some(0),
+                Some(0),
+                discards,
+                [false; 4],
+                [base.own_melds().unwrap().to_vec(), vec![], melds, vec![]],
+            )
+            .with_reaction_source_player(Some(1))
+            .with_table_state_facts(crate::context::TableStateFacts {
+                remaining_tiles: Some(32),
+                ..Default::default()
+            });
+            assert_eq!(
+                classify_open_hand_threats(&player_threat_facts_from_context(&ctx))[2].level(),
+                Some(level)
+            );
+            let (_, candidate) = single_candidate(&ctx, &action, false);
+            let comparison = candidate.two_shanten_self_tsumo.unwrap();
+            let can_apply = level == OpenHandThreatLevel::None;
+            assert_eq!(
+                comparison.direct_ron_yaku,
+                can_apply.then_some(ProspectiveHanVerdict::AtLeast)
+            );
+            assert!(!comparison.speed.is_satisfied());
+            let value = comparison.call_expected_self_tsumo_value.unwrap();
+            assert!(value > 0);
+            let mut candidates = [candidate];
+            apply_two_shanten_self_tsumo_policy(
+                &ctx,
+                &mut candidates,
+                Some(PassSelfTsumoContinuation {
+                    kind: PassSelfTsumoContinuationKind::TwoShanten,
+                    value: Some(value),
+                    elapsed: Duration::ZERO,
+                }),
+                &mut CallDecisionTimer::disabled(),
+            );
+            assert_eq!(
+                candidates[0].reason,
+                if can_apply {
+                    CallDecisionReason::EligibleTwoShantenNearValue
+                } else {
+                    CallDecisionReason::PassSelfTsumoNotLower
+                }
+            );
+            assert_eq!(candidates[0].eligible, can_apply);
+        }
     }
 
     // 同じ局面で、鳴き後の選択打牌だけを Danger の相手に対する一時通過牌にする。見え牌も

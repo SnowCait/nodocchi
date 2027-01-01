@@ -61,15 +61,18 @@ policy には使いません。`Summary` にも同じ値、比較結果、鳴き
 現在2向聴から Chi / Pon 後の最良打牌で1向聴になる候補には、production が比較した
 `two-shanten self-tsumo` を表示します。Call は鳴き後の1向聴 continuation、Pass は次の自摸を待つ
 2向聴 state の Full value です。`two-shanten comparison` は `call higher` / `pass not lower` /
-`unknown` を区別し、`call higher` の場合だけ鳴きます。同値・`unknown`・反応元不明は Pass です。
+`unknown` を区別します。通常の値比較では `call higher` なら `EligibleTwoShantenSelfTsumo` として成立し、
+同値を含む `pass not lower` は速度優先条件（残り自摸10回以上・確定3翻以上）、次いで僅差条件の順に
+判定します。どちらも満たさない場合や `unknown`・反応元不明の場合は Pass です。成立した候補にも
+鳴き後の押し引きが適用されます。
 鳴き後も2向聴のままの候補はこの比較の対象外で、対象候補が無い局面では重い Pass Full 探索を実行
 しません。
 
 現在2向聴から Chi / Pon 後の最良打牌でも2向聴のままの候補には、production が比較した
 `two-shanten stay self-tsumo` を表示します。Call は鳴き後2向聴の Progress 値、Pass は次の自摸を
 待つ2向聴 state の Progress 値 (`pass progress`) で、Full は production では評価しません。
-`two-shanten stay comparison` の読み方は `two-shanten comparison` と同じで、速度優先 policy は
-ありません。`two-shanten stay ron yaku (RequireAllLiveWaits)` は、`call higher` の候補だけが持つ
+`two-shanten stay comparison` の比較結果の読み方は `two-shanten comparison` と同じですが、
+速度優先・僅差条件はありません。`two-shanten stay ron yaku (RequireAllLiveWaits)` は、`call higher` の候補だけが持つ
 片和了の strict 判定で、選んだ鳴き後打牌の選択経路上の Progress terminal すべてで生きた和了牌 variant すべてに
 ロン役があれば `yaku on every live variant`、役なしの variant があれば `no-yaku live variant`
 (`reason: YakuMissing`)、確定できなければ `unknown` (`reason: HandValueUnknown`) です。比較で
@@ -95,13 +98,16 @@ Progress / Full の2つの scope と片和了 policy の counterfactual は
 `direct progress ron yaku` は明確な脅威がない2→1候補で、鳴き後に選ぶ打牌の直後の Progress ツモで
 選ばれる聴牌の全生き待ちにロン役があるかを示します。手変わり先は対象外です。Pass が正の値で
 Call がその95%以上、判定が `at least` の場合は `EligibleTwoShantenNearValue` として成立します。
+通常の値比較または速度優先条件で成立した候補を優先します。明確な脅威（他家リーチ、
+Caution / Danger の非リーチ脅威）がある場合、この僅差条件は適用されません。
 
 現在3向聴から Chi / Pon 後の最良打牌で2向聴になる候補には、production が比較した
 `three-shanten self-tsumo` を表示します。Call は鳴き後2向聴の Progress-only value、Pass は次の
 自摸を待つ3向聴 state の Progress-only value で、どちらも `3向聴 → Progress → 2向聴 → Progress
 → 1向聴 → Progress → テンパイ` と同じ範囲を見ます (`pass progress-only` の表示がその scope)。
-`three-shanten comparison` の読み方は `two-shanten comparison` と同じで、`call higher` の場合だけ
-鳴きます。鳴き後も3向聴のままの候補は対象外で、対象候補が無い局面では Pass 側の評価も
+`three-shanten comparison` の比較結果の読み方は `two-shanten comparison` と同じです。通常の値比較は
+`call higher` の場合だけ成立し、後述の速度優先条件で `pass not lower` を上書きできます。
+僅差条件は適用しません。鳴き後も3向聴のままの候補は対象外で、対象候補が無い局面では Pass 側の評価も
 実行しません。
 
 同じ候補には速度優先 policy の判断材料 `three-shanten speed` も表示します。読み方は
