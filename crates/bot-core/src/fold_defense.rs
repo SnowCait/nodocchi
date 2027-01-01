@@ -1,6 +1,6 @@
 //! Fold 時に threat の組み合わせから defense family を選び、既存 evaluator を呼び出す。
 
-use crate::action::{LegalAction, preferred_dahai_action_for_type};
+use crate::action::LegalAction;
 use crate::combined_defense::{
     CombinedDefenseCategory, CombinedDefenseEvaluation, combined_threat_defense_targets,
     evaluate_combined_threat_defense_fallback_action_with_kind, is_safe_against_all_threats,
@@ -10,7 +10,7 @@ use crate::defense::{
     DefenseFallbackEvaluation, DefenseFallbackKind, evaluate_defense_fallback_action_with_kind,
     is_genbutsu_for_all_reached, log_defense_fallback_evaluation,
 };
-use crate::discard_selection::select_best_one_step_evaluation;
+use crate::discard_selection::select_best_one_step_dahai_matching;
 use crate::open_hand_defense::{
     OpenHandDefenseCategory, OpenHandDefenseEvaluation, actionable_open_hand_threat_players,
     evaluate_open_hand_defense_fallback_action_with_kind, evaluate_two_shanten_open_hand_defense,
@@ -99,13 +99,13 @@ pub(crate) fn evaluate_fold_defense<'a>(
             &targets,
         );
         if let Some((_, CombinedDefenseCategory::SafeAgainstAllThreats)) = evaluation.selected
-            && let Some(best) = select_best_one_step_evaluation(
-                best_shanten_evaluations.iter().filter(|candidate| {
-                    candidate.min_shanten_after_discard() == 1
-                        && is_safe_against_all_threats(candidate.discard, &targets, context)
-                }),
+            && let Some(action) = select_best_one_step_dahai_matching(
+                legal_actions,
+                best_shanten_evaluations
+                    .iter()
+                    .filter(|candidate| candidate.min_shanten_after_discard() == 1),
+                |_, tile| is_safe_against_all_threats(tile, &targets, context),
             )
-            && let Some(action) = preferred_dahai_action_for_type(legal_actions, best.discard)
         {
             evaluation.selected = Some((action, CombinedDefenseCategory::SafeAgainstAllThreats));
         }
@@ -116,13 +116,13 @@ pub(crate) fn evaluate_fold_defense<'a>(
         let mut evaluation =
             evaluate_reach_defense(context, legal_actions, collect_exact_evidence_for_genbutsu);
         if let Some((_, DefenseFallbackKind::Genbutsu)) = evaluation.selected
-            && let Some(best) = select_best_one_step_evaluation(
-                best_shanten_evaluations.iter().filter(|candidate| {
-                    matches!(candidate.min_shanten_after_discard(), 0 | 1)
-                        && is_genbutsu_for_all_reached(candidate.discard, context)
-                }),
+            && let Some(action) = select_best_one_step_dahai_matching(
+                legal_actions,
+                best_shanten_evaluations
+                    .iter()
+                    .filter(|candidate| matches!(candidate.min_shanten_after_discard(), 0 | 1)),
+                |_, tile| is_genbutsu_for_all_reached(tile, context),
             )
-            && let Some(action) = preferred_dahai_action_for_type(legal_actions, best.discard)
         {
             evaluation.selected = Some((action, DefenseFallbackKind::Genbutsu));
         }

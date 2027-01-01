@@ -2874,6 +2874,20 @@ pub(crate) fn select_best_one_step_evaluation<'a>(
     })
 }
 
+/// 通常打牌選択で評価済みの候補から、指定条件を満たす最善の1手評価に対応する合法打牌を選ぶ。
+/// 向聴数や安全性の条件は呼び出し側の policy に従い、ここでは再評価しない。
+pub(crate) fn select_best_one_step_dahai_matching<'a, 'b>(
+    legal_actions: &'a [LegalAction],
+    evaluations: impl IntoIterator<Item = &'b DiscardEvaluation>,
+    matches: impl Fn(&LegalAction, TileType) -> bool,
+) -> Option<&'a LegalAction> {
+    let best = select_best_one_step_evaluation(evaluations.into_iter().filter(|evaluation| {
+        preferred_dahai_action_for_type(legal_actions, evaluation.discard)
+            .is_some_and(|action| matches(action, evaluation.discard))
+    }))?;
+    preferred_dahai_action_for_type(legal_actions, best.discard)
+}
+
 /// 合法 Dahai を受け取らない経路のための、通常打牌としての best 評価。
 ///
 /// 比較 semantics は合法 Dahai 付きの通常打牌選択 (`select_discard_action_with_evaluation`) と
