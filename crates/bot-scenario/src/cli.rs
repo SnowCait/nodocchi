@@ -114,9 +114,9 @@ pub const USAGE: &str = "usage:
   --benchmark-riichilab-capture replays every captured request_action and measures the
   production agent decision only; it takes all following capture paths and cannot be
   combined with the other scenario or diagnostic options
-  --three-shanten-continuation-comparison evaluates the three-shanten candidates twice, once
-  with the production one-shanten continuation (Progress + SameShanten) and once with a
-  Progress-only one-shanten continuation, and reports both sets of values, the search size
+  --three-shanten-continuation-comparison evaluates the three-shanten candidates twice,
+  using the legacy Progress + SameShanten and production Progress-only (with exact-tie
+  re-evaluation) continuations, and reports both sets of values, the search size
   and the discard each one selects; production discard selection is unchanged and cannot be
   combined with other diagnostic options
   --iishanten-continuation-depth-comparison evaluates every one-shanten candidate twice,

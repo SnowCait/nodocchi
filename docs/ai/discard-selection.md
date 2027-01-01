@@ -551,7 +551,14 @@ cohort全体の後続軸を評価し、cohort単位のunknown判定を保ちま�
 2向聴 Full gateは呼びません。同じ物理牌集合・見え牌・仮想河とhorizonのcontinuationをmemoで
 共有しますが、浅い順位による候補除外は行いません。
 2向聴 Progress continuation、次打牌比較、確率・残り自摸機会、terminal scoring、
-Reach/Damaten は既存 helper を共有し、unknown な枝があれば値は unknown です。
+Reach/Damaten は既存 helper を共有します。2→1の仮想ツモ後、浅い比較で完全同値となる
+1向聴打牌候補が複数ある場合だけ、各候補の1向聴 Progress 値を既存 evaluator で比較し、
+最大の候補の継続値を採用します。同値なら既存の打牌順を維持し、1件でも値が unknown なら
+追加比較を行わず浅い比較の winner に戻ります。浅い比較で決着済みの候補の追加評価や
+SameShanten 探索は行いません。通常の2向聴起点には適用せず、3向聴→2向聴の Call / Pass の
+Progress-only 尺度にも同じ処理を使います。鳴きの確定翻数下限を要求した場合は、従来と同じく
+実際に評価した全 terminal テンパイ (同値候補の追加評価も含む) を対象にします。
+採用した経路の値が unknown なら候補全体も unknown です。
 
 production の通常打牌では、最善向聴数が3向聴で前方評価の対象候補が複数ある場合だけ、
 Shanten / IsolatedTile / IsolatedHonor まで同順位の ForwardTargets cohort 全候補について
@@ -571,7 +578,8 @@ Shanten / IsolatedTile / IsolatedHonor まで同順位の ForwardTargets cohort 
 SameShanten を扱います。
 
 3向聴起点の1向聴 continuation を Progress + SameShanten にした値は、bot-scenario の A/B 比較
-option でだけ求められます。枝集合が違うため production の値と同じ量として混ぜません。3向聴起点の
+option でだけ求められます。この比較用の旧方式では同値候補の再比較を行いません。
+枝集合と同値処理が違うため production の値と同じ量として混ぜません。3向聴起点の
 continuation は1向聴 `ExpectedSelfTsumoValue` の追加深度の対象外で、Progress-only のままです。
 
 `bot-scenario --three-shanten-progress-self-tsumo` は、production が使うこの値を全合法3向聴

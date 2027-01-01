@@ -214,6 +214,7 @@ request ごとに production の判断を4回行うので、実行時間は `--b
 
 `--three-shanten-progress-self-tsumo` は、production の3向聴打牌比較が使う値をそのまま全候補分表示する診断 option です。値の evaluator は production と共通で、診断専用の実装は持ちません。3→2、2→1、1→0 のいずれも Progress のみを追います。1向聴を直接評価する通常の ExpectedSelfTsumoValue は変わらず SameShanten も追いますが、3向聴起点の continuation では追いません。次打牌の比較、確率、terminal scoring、Reach/Damaten も既存処理と共通で、unknown は `unknown` と表示します。
 
+2→1ツモ後の浅い比較で完全同値の打牌候補が複数あれば、各候補の1向聴 Progress 値を比較します。unknown があれば浅い比較に戻ります。探索深度は増やしません。
 3→2ツモ後の次打牌は、production と共通の2向聴 comparatorで選びます。先行軸で敗退が確定した候補のProgress valueと、Progressで単独勝者が確定した場合の後続forward metricは遅延評価で省略します。同値/unknown時はcohort全体の後続軸を評価するため、全候補を先に評価した場合と値・選択は一致します。Shanten / isolated等の先行軸も既存どおりで、2向聴 Full gateは呼びません。比較cohortの値が未確定なら、その枝の値もunknownです。
 
 ```sh
@@ -231,14 +232,14 @@ production 側の比較規則は [打牌選択](ai/discard-selection.md#3向聴-
 
 ### 3向聴 continuation scope の A/B 比較
 
-`--three-shanten-continuation-comparison` は、3向聴 Progress self-tsumo 評価が1向聴に到達した後どこまで枝を追うかだけを変えた2方式を、同じ局面で比較する診断 option です。
+`--three-shanten-continuation-comparison` は、3向聴 Progress self-tsumo 評価の旧方式と production 方式を同じ局面で比較する診断 option です。
 
 ```text
 A progress+same-shanten   3→2 Progress / 2→1 Progress / 1→0 Progress + SameShanten
 B progress-only           3→2 Progress / 2→1 Progress / 1→0 Progress のみ
 ```
 
-違いは1向聴 state で `DrawTransition::SameShanten` のツモを追うかどうかだけです。受け入れの列挙、残枚数、物理牌 variant、ツモ後の最良打牌の比較、テンパイ到達後の terminal scoring、Reach / Damaten、確率、残り自摸機会、unknown 伝播はすべて共通の primitive を通ります。production の3向聴軸は B と同じ Progress-only で、A は比較用に残している全枝方式です。1向聴を直接評価する通常経路はどちらの方式でも変わらず SameShanten を扱います。
+1向聴 state で `DrawTransition::SameShanten` のツモを追うかどうか、および 2→1 ツモ後の完全同値候補を Progress 値で再比較するかどうか (B のみ) が異なります。受け入れの列挙、残枚数、物理牌 variant、ツモ後の最良打牌の比較、テンパイ到達後の terminal scoring、Reach / Damaten、確率、残り自摸機会、unknown 伝播はすべて共通の primitive を通ります。production の3向聴軸は B と同じ Progress-only で、A は比較用に残している全枝方式です。1向聴を直接評価する通常経路はどちらの方式でも変わらず SameShanten を扱います。
 
 ```sh
 cargo run --release -p bot-scenario -- \

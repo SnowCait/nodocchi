@@ -700,6 +700,18 @@ pub struct IishantenStableOrderFallbackMetrics {
     pub until_ryukyoku_expected_self_tsumo_value: Option<u64>,
 }
 
+// 既存 comparator の winner と完全同値な1向聴 cohort を、同じ解決済み比較入力から返す。
+pub(crate) fn best_discard_selection_with_iishanten_ties_for_views(
+    evaluations: &[DiscardEvaluationView<'_>],
+    forward_metrics: &[ForwardMetrics],
+) -> Option<(usize, Vec<usize>)> {
+    let candidates =
+        resolved_selection_candidate_views(evaluations, forward_metrics, &[], &[], &[]);
+    let winner = best_candidate_view_index(&candidates)?;
+    let ties = iishanten_stable_order_cohort_of_views(&candidates, winner);
+    Some((winner, ties))
+}
+
 /// 借用 view のまま [`best_discard_selection_index_with_metrics`] を求める。比較順は共通。
 fn best_discard_selection_index_with_metrics_for_views(
     evaluations: &[DiscardEvaluationView<'_>],
