@@ -276,9 +276,12 @@ Progress-only は2向聴を維持する SameShanten 枝を含まず、完全な1
 側との比較では Call に有利になるため、この比較には使いません。Full は対象候補が存在する場合に
 Pass state 1件だけを評価して全候補で共有し、通常打牌候補の Full 全探索は行いません。
 
-判断は1向聴からの鳴きと同じで、Call が Pass より厳密に高い場合だけ鳴きます。同値、どちらかが
-unknown、reaction 元不明はすべて Pass です。成立した候補が複数ある場合は、比較に使った Call 側の
-値が最大の候補を選びます。鳴き後の最良打牌が2向聴のままの候補 (次節)、Kan、他家リーチなど既存
+原則は Call が Pass より厳密に高い場合だけ鳴きます。どちらかが unknown、reaction 元不明は Pass です。
+値で成立しない場合でも、既存の3翻・残り自摸10回以上の速度優先条件を満たす候補、または明確な脅威がなく
+Pass が正の値で Call が95%以上あり、選ばれた鳴き後打牌の直後の Progress ツモで選ばれる聴牌の
+全生き待ちにロン役がある候補は鳴きます。後者では手変わり先の役は判定せず、新たな探索は行いません。
+既存の即テンパイと同じ役判定を使用し、役を確定できない場合はこの例外を適用しません。
+成立した候補が複数ある場合は同じ分類内で比較に使った Call 側の値が最大の候補を選びます。鳴き後の最良打牌が2向聴のままの候補 (次節)、Kan、他家リーチなど既存
 policy 境界で評価を打ち切る候補は対象外で、順位条件や守備力による例外もありません。
 
 ### 2向聴のまま鳴く Call
@@ -322,7 +325,7 @@ Call の片和了禁止と同じロン baseline で、役なしの variant が�
 
 現在2向聴の同じ request に 2→1 と 2→2 の候補が並ぶ場合、2→1 は Full ExpectedSelfTsumoValue、
 2→2 は Progress 値なので raw value は比べません。即テンパイ、成立した 2→1
-(`EligibleTwoShantenSelfTsumo` → `EligibleTwoShantenSpeed`)、成立した 2→2
+(`EligibleTwoShantenSelfTsumo` → `EligibleTwoShantenSpeed` → `EligibleTwoShantenNearValue`)、成立した 2→2
 (`EligibleTwoShantenStaySelfTsumo`) の順に優先し、2→1 の候補が比較で Pass になっただけなら
 成立した 2→2 を選びます。2→2 の候補同士は Call 側の Progress 値が最大のものを選び、完全同値では
 合法 action の列挙順を維持します。Pass 側の Full と Progress は request ごとにそれぞれ1回だけ評価

@@ -136,7 +136,7 @@
 //!
 //! 即テンパイ候補は従来どおり最優先する。それが無い場合だけ Call 後1向聴の ExpectedSelfTsumoValue
 //! と Pass を同じ流局 horizon で比較し、Call が厳密に高い場合だけ鳴く。同値・unknown は鳴かない。
-//! 現在2向聴から1向聴になる鳴きも同じ比較に従い、上の速度優先 policy を満たす場合だけ同値・
+//! 現在2向聴から1向聴になる鳴きも同じ比較に従い、速度優先 policy または後述の僅差条件を満たす場合だけ同値・
 //! Call が低い結論を上書きする。他家にリーチ者がいる局面の鳴きは押し引きへ通さず、リーチ者が
 //! いる局面をこの速度優先 policy で上書きすることもない。
 //!
@@ -146,7 +146,7 @@
 //!
 //! ```text
 //! 即テンパイ
-//! → 成立した 2→1 (EligibleTwoShantenSelfTsumo → EligibleTwoShantenSpeed)
+//! → 成立した 2→1 (EligibleTwoShantenSelfTsumo → EligibleTwoShantenSpeed → EligibleTwoShantenNearValue)
 //! → 成立した 2→2 (EligibleTwoShantenStaySelfTsumo)
 //! ```
 //!
@@ -253,6 +253,13 @@
 //! ([`ProductionProspectiveValuator::collecting_han_floor`]) ので、この policy が発動しない局面と
 //! 通常打牌には下限の集約コストも載らない。`Reused` 候補は先行候補の結果をそのまま複製するので、
 //! 同じ鳴き後 state を2回評価しない。
+//!
+//! # 脅威なしの僅差の2→1 Call
+//!
+//! 明確な脅威がなく、Pass が正で Call がその95%以上の場合、選ばれた鳴き後打牌の直後の
+//! Progress ツモで選ばれる聴牌の全生き待ちにロン役があれば Call する。役の確認は既存の
+//! `live_ron_wait_yaku_reason` に委ねる。手変わり先を対象にせず、打牌選択の探索をやり直さない。
+//! 通常の値比較・3翻の速度優先条件の候補を優先し、共通の鳴き後 Push/Pull も通す。
 //!
 //! # 2向聴のまま鳴く候補
 //!
@@ -463,6 +470,7 @@ use crate::discard_selection::{
     two_shanten_progress_post_call_terminal_ron_yakus, with_production_iishanten_continuation,
 };
 use crate::kuikae::forbidden_discards_after_call;
+use crate::open_hand_threat::{classify_open_hand_threats, has_actionable_open_hand_threat};
 use crate::prospective_value::{ProductionProspectiveValuator, ProspectiveHanVerdict};
 use crate::push_pull::{
     PushPullDecision, PushPullMode, decide_push_pull, push_pull_inputs_from_selected_tenpai,
@@ -534,6 +542,8 @@ pub enum CallDecisionReason {
     /// 現在2向聴から鳴き後1向聴になり、ExpectedSelfTsumoValue は Pass 以下だが、鳴き後1向聴の
     /// continuation が評価したテンパイの確定打点と残り自摸機会が速度優先 policy を満たす。
     EligibleTwoShantenSpeed,
+    /// 脅威なしで Call が Pass の95%以上、直後の進行ツモの全生き待ちにロン役がある。
+    EligibleTwoShantenNearValue,
     /// 現在2向聴から鳴き後も2向聴のままで、Progress の self-tsumo 値が Pass より厳密に高く、選んだ
     /// 鳴き後打牌の選択経路上の Progress terminal すべてで生きた和了牌 variant すべてにロン役がある。
     EligibleTwoShantenStaySelfTsumo,
@@ -662,6 +672,17 @@ pub struct CallTwoShantenSelfTsumoDiagnostic {
     /// 同じ候補の速度優先 policy の判断材料。`comparison` が `PassNotLower` の候補だけ、この
     /// policy が成立すれば Call へ変わる。
     pub speed: CallTwoShantenSpeedDiagnostic,
+    /// 脅威なしの候補でのみ、直後の進行ツモの全生き待ちのロン役を判定する。
+    pub direct_ron_yaku: Option<ProspectiveHanVerdict>,
+}
+
+impl CallTwoShantenSelfTsumoDiagnostic {
+    fn near_value_is_satisfied(&self) -> bool {
+        self.comparison == CallIishantenComparison::PassNotLower
+            && self.direct_ron_yaku == Some(ProspectiveHanVerdict::AtLeast)
+            && matches!((self.call_expected_self_tsumo_value, self.pass_expected_self_tsumo_value),
+                (Some(call), Some(pass)) if pass > 0 && u128::from(call) * 100 >= u128::from(pass) * 95)
+    }
 }
 
 /// production が使用した `現在2向聴 → Call → 打牌 → 2向聴のまま` と Pass の比較。
@@ -910,6 +931,9 @@ impl CallCandidateDiagnostic {
                     Some(CallDecisionReason::EligibleTwoShantenSelfTsumo)
                 }
                 (_, true) => Some(CallDecisionReason::EligibleTwoShantenSpeed),
+                _ if diagnostic.near_value_is_satisfied() => {
+                    Some(CallDecisionReason::EligibleTwoShantenNearValue)
+                }
                 _ => None,
             };
         }
@@ -1783,8 +1807,19 @@ fn select_eligible_candidate(candidates: &[CallCandidateDiagnostic]) -> Option<u
             },
         )
     })
-    // `現在2向聴 → 2向聴のまま` は、同じ局面で成立した `2向聴 → 1向聴` の候補 (値比較・速度優先の
-    // どちらでも) が無い場合だけ選ぶ。2→1 の Full ExpectedSelfTsumoValue と 2→2 の Progress 値は
+    .or_else(|| {
+        best_self_tsumo_candidate(
+            candidates,
+            CallDecisionReason::EligibleTwoShantenNearValue,
+            |candidate| {
+                candidate
+                    .two_shanten_self_tsumo
+                    .and_then(|diagnostic| diagnostic.call_expected_self_tsumo_value)
+            },
+        )
+    })
+    // `現在2向聴 → 2向聴のまま` は、同じ局面で成立した `2向聴 → 1向聴` の候補 (値比較・速度優先・
+    // 僅差条件を含む) が無い場合だけ選ぶ。2→1 の Full ExpectedSelfTsumoValue と 2→2 の Progress 値は
     // 尺度が違うので、raw value を大小比較せず、この順序だけで優先する。2→2 の候補同士は同じ
     // Progress 尺度なので Call 側の値が最大のものを選び、同値では合法 action の先頭を維持する。
     .or_else(|| {
@@ -2186,6 +2221,9 @@ fn evaluate_two_shanten_call_to_iishanten(
         &melds,
         &inputs.post_call_discards,
         required_han,
+        !has_actionable_open_hand_threat(&classify_open_hand_threats(
+            &player_threat_facts_from_context(ctx),
+        )),
     ) else {
         return CallDecisionReason::NoPostCallDiscard;
     };
@@ -2203,6 +2241,7 @@ fn evaluate_two_shanten_call_to_iishanten(
         pass_expected_self_tsumo_value: None,
         call_expected_self_tsumo_value: selection.forward_metrics.expected_self_tsumo_value,
         comparison: CallIishantenComparison::Unknown,
+        direct_ron_yaku: selection.direct_ron_yaku,
         speed: CallTwoShantenSpeedDiagnostic {
             own_future_draws,
             han: selection.continuation_han,
@@ -2411,6 +2450,8 @@ fn apply_two_shanten_self_tsumo_policy(
         {
             diagnostic.speed.overrides_pass = true;
             CallDecisionReason::EligibleTwoShantenSpeed
+        } else if diagnostic.near_value_is_satisfied() {
+            CallDecisionReason::EligibleTwoShantenNearValue
         } else {
             reason
         };
@@ -2419,6 +2460,7 @@ fn apply_two_shanten_self_tsumo_policy(
             reason,
             CallDecisionReason::EligibleTwoShantenSelfTsumo
                 | CallDecisionReason::EligibleTwoShantenSpeed
+                | CallDecisionReason::EligibleTwoShantenNearValue
         );
         candidate.reason = reason;
     }
@@ -2683,6 +2725,7 @@ fn is_call_pass_eligible_reason(reason: CallDecisionReason) -> bool {
         CallDecisionReason::EligibleIishantenSelfTsumo
             | CallDecisionReason::EligibleTwoShantenSelfTsumo
             | CallDecisionReason::EligibleTwoShantenSpeed
+            | CallDecisionReason::EligibleTwoShantenNearValue
             | CallDecisionReason::EligibleTwoShantenStaySelfTsumo
             | CallDecisionReason::EligibleThreeShantenSelfTsumo
             | CallDecisionReason::EligibleThreeShantenSpeed
@@ -3782,6 +3825,7 @@ mod tests {
                 call_expected_self_tsumo_value: call_value,
                 comparison: CallIishantenComparison::Unknown,
                 speed,
+                direct_ron_yaku: None,
             }),
             reason: CallDecisionReason::IishantenSelfTsumoUnknown,
             ..new_call_candidate(
@@ -3810,6 +3854,73 @@ mod tests {
             &mut CallDecisionTimer::disabled(),
         );
         candidates.remove(0)
+    }
+
+    #[test]
+    fn a_near_value_two_shanten_call_requires_positive_pass_and_confirmed_ron_yaku() {
+        let ctx = valued_two_shanten_reaction_context(
+            &TWO_SHANTEN_CALL_PON_HAND,
+            TWO_SHANTEN_CALL_PON_TARGET,
+            Some(1),
+            Some(40),
+        );
+        for (call, pass, yaku, expected) in [
+            (
+                95,
+                100,
+                Some(ProspectiveHanVerdict::AtLeast),
+                CallDecisionReason::EligibleTwoShantenNearValue,
+            ),
+            (
+                94,
+                100,
+                Some(ProspectiveHanVerdict::AtLeast),
+                CallDecisionReason::PassSelfTsumoNotLower,
+            ),
+            (
+                0,
+                0,
+                Some(ProspectiveHanVerdict::AtLeast),
+                CallDecisionReason::PassSelfTsumoNotLower,
+            ),
+            (
+                95,
+                100,
+                Some(ProspectiveHanVerdict::Below),
+                CallDecisionReason::PassSelfTsumoNotLower,
+            ),
+            (
+                95,
+                100,
+                Some(ProspectiveHanVerdict::Unknown),
+                CallDecisionReason::PassSelfTsumoNotLower,
+            ),
+            (95, 100, None, CallDecisionReason::PassSelfTsumoNotLower),
+        ] {
+            let mut candidates = [two_shanten_speed_candidate(Some(call), not_applied_speed())];
+            candidates[0]
+                .two_shanten_self_tsumo
+                .as_mut()
+                .unwrap()
+                .direct_ron_yaku = yaku;
+            apply_two_shanten_self_tsumo_policy(
+                &ctx,
+                &mut candidates,
+                Some(PassSelfTsumoContinuation {
+                    kind: PassSelfTsumoContinuationKind::TwoShanten,
+                    value: Some(pass),
+                    elapsed: Duration::ZERO,
+                }),
+                &mut CallDecisionTimer::disabled(),
+            );
+            assert_eq!(candidates[0].reason, expected);
+            let eligible = expected == CallDecisionReason::EligibleTwoShantenNearValue;
+            assert_eq!(candidates[0].eligible, eligible);
+            assert_eq!(
+                select_eligible_candidate(&candidates),
+                eligible.then_some(0)
+            );
+        }
     }
 
     #[test]
@@ -4024,6 +4135,7 @@ mod tests {
                 &self.melds,
                 &self.evaluations,
                 required_han,
+                false,
             )
             .expect("鳴き後の打牌を選べる")
         }
@@ -4107,6 +4219,205 @@ mod tests {
                     .map_or(0, |downstream| count(&downstream.draws))
             })
             .sum()
+    }
+
+    // 234m / 678m Chi を持つ手で 3s を Pon する。中張牌の形だけを差し替え、
+    // 鳴き後の実際の打牌選択・探索が選ぶテンパイのロン役判定を確認する。
+    fn tanyao_two_shanten_case(hand: &[u8]) -> PostCallIishantenCase {
+        let melds = vec![
+            Meld::new(MeldKind::Chi, tiles(&[4, 8, 12]), Some(tile(4))),
+            Meld::new(MeldKind::Chi, tiles(&[20, 24, 28]), Some(tile(20))),
+        ];
+        let ctx = two_shanten_reaction_context_with_melds(hand, melds, 82, Some(1), Some(40));
+        post_call_iishanten_case(ctx, &pon_action(82, &[80, 81]))
+    }
+
+    #[test]
+    fn direct_ron_yaku_checks_all_live_waits_of_the_selected_progress_terminals() {
+        for (hand, expected) in [
+            (
+                [80, 81, 40, 48, 92, 100, 116],
+                ProspectiveHanVerdict::AtLeast,
+            ),
+            ([80, 81, 40, 44, 89, 96, 116], ProspectiveHanVerdict::Below),
+        ] {
+            let case = tanyao_two_shanten_case(&hand);
+            let selection = select_best_iishanten_post_call_discard(
+                &case.ctx,
+                &case.tiles,
+                &case.melds,
+                &case.evaluations,
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(selection.evaluation.min_shanten_after_discard(), 1);
+            let valuator = case.valuator();
+            let lookahead = production_post_call_lookahead(
+                &case.ctx,
+                &case.tiles,
+                &valuator,
+                &selection.evaluation,
+            );
+            let direct = direct_progress_terminals(&case.tiles, &selection.evaluation, &lookahead);
+            assert!(!direct.is_empty());
+            let mut present = false;
+            let mut absent = false;
+            let mut mixed = false;
+            for (concealed, discarded, acceptance) in direct {
+                let mut visible = case.ctx.visible_tiles().to_vec();
+                visible.extend(discarded);
+                let hands =
+                    tenpai_completed_hands(&concealed, &case.melds, acceptance, None, &visible)
+                        .unwrap();
+                let waits = ron_wait_yaku(&case.ctx, &hands);
+                let has_yaku = waits
+                    .iter()
+                    .any(|wait| wait.is_live() && wait.yaku == CallWaitYaku::Present);
+                let no_yaku = waits
+                    .iter()
+                    .any(|wait| wait.is_live() && wait.yaku == CallWaitYaku::Absent);
+                present |= has_yaku;
+                absent |= no_yaku;
+                mixed |= has_yaku && no_yaku;
+            }
+            assert!(present);
+            assert_eq!(absent, expected == ProspectiveHanVerdict::Below);
+            assert_eq!(mixed, expected == ProspectiveHanVerdict::Below);
+            assert_eq!(selection.direct_ron_yaku, Some(expected), "{hand:?}");
+        }
+    }
+
+    #[test]
+    fn direct_ron_yaku_ignores_no_yaku_terminals_after_same_shanten_draws() {
+        // 35p 68s の1向聴から直接進行した聴牌にはタンヤオがあるが、
+        // 手変わり先には役なしの生き待ちがある。
+        let case = tanyao_two_shanten_case(&[80, 81, 44, 52, 92, 100, 116]);
+        let selection = select_best_iishanten_post_call_discard(
+            &case.ctx,
+            &case.tiles,
+            &case.melds,
+            &case.evaluations,
+            None,
+            true,
+        )
+        .unwrap();
+        // 既存の selected-path 判定で、実際に選ばれた手変わり先に役なし待ちがあることを確認する。
+        let valuator =
+            ProductionProspectiveValuator::new_with_hand_state(&case.ctx, Some(&case.melds))
+                .collecting_terminal_ron_yaku(true)
+                .memoizing_terminal_ron_yaku(true);
+        let lookahead = production_post_call_lookahead(
+            &case.ctx,
+            &case.tiles,
+            &valuator,
+            &selection.evaluation,
+        );
+        let (concealed, discarded) =
+            prospective_branch_root_tiles(&case.tiles, &selection.evaluation).unwrap();
+        let same_has_no_yaku = lookahead
+            .draws_with(DrawTransition::SameShanten)
+            .flat_map(|draw| &draw.variants)
+            .filter(|variant| variant.remaining > 0)
+            .any(|variant| {
+                let (Some(next), Some(downstream)) = (&variant.next_discard, &variant.downstream)
+                else {
+                    return false;
+                };
+                crate::prospective_value::selected_path_terminal_ron_yaku(
+                    &valuator,
+                    &bot_logic::TwoShantenProgressContinuation {
+                        concealed_tiles: &concealed,
+                        discarded_tiles: &discarded,
+                        drawn_tile: variant.drawn_tile,
+                        next_discard: next,
+                        draws: &downstream.draws,
+                    },
+                ) == Some(ProspectiveHanVerdict::Below)
+            });
+        assert!(same_has_no_yaku);
+        assert_eq!(
+            selection.direct_ron_yaku,
+            Some(ProspectiveHanVerdict::AtLeast)
+        );
+    }
+
+    #[test]
+    fn direct_ron_yaku_is_unknown_when_no_progress_terminal_can_be_judged() {
+        // 東 Pon + 678m Chi + 3s Pon。場風・自風が不明の場合と、24p 68s の
+        // 全進行ツモが見え牌になっている場合を、それぞれ実際の探索へ通す。
+        for exhausted in [false, true] {
+            let hand = tiles(&[80, 81, 40, 48, 92, 100, 116]);
+            let melds = vec![
+                Meld::new(MeldKind::Pon, tiles(&[108, 109, 110]), Some(tile(108))),
+                Meld::new(MeldKind::Chi, tiles(&[20, 24, 28]), Some(tile(20))),
+            ];
+            let mut visible = hand.clone();
+            visible.push(tile(82));
+            visible.extend(melds.iter().flat_map(|meld| meld.tiles().iter().copied()));
+            if exhausted {
+                for id in (40..52).chain(92..104) {
+                    let seen = tile(id);
+                    if !visible.contains(&seen) {
+                        visible.push(seen);
+                    }
+                }
+            }
+            let wind = exhausted.then(|| TileType::new(EAST).unwrap());
+            let ctx = GameContext::from_parts_with_melds(
+                None,
+                hand,
+                vec![],
+                wind,
+                wind,
+                visible,
+                Some(0),
+                Some(0),
+                [vec![], vec![tile(82)], vec![], vec![]],
+                [false; 4],
+                [melds, vec![], vec![], vec![]],
+            )
+            .with_reaction_source_player(Some(1))
+            .with_table_state_facts(crate::context::TableStateFacts {
+                remaining_tiles: Some(40),
+                ..Default::default()
+            });
+            let case = post_call_iishanten_case(ctx, &pon_action(82, &[80, 81]));
+            // 西を切ると 24p 68s の1向聴。この形の進行ツモが尽きていることを確認する。
+            let evaluations = if exhausted {
+                std::slice::from_ref(
+                    case.evaluations
+                        .iter()
+                        .find(|e| e.discard == tile(116).tile_type())
+                        .unwrap(),
+                )
+            } else {
+                &case.evaluations
+            };
+            let selection = select_best_iishanten_post_call_discard(
+                &case.ctx,
+                &case.tiles,
+                &case.melds,
+                evaluations,
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(selection.evaluation.min_shanten_after_discard(), 1);
+            let valuator = case.valuator();
+            let lookahead = production_post_call_lookahead(
+                &case.ctx,
+                &case.tiles,
+                &valuator,
+                &selection.evaluation,
+            );
+            let direct = direct_progress_terminals(&case.tiles, &selection.evaluation, &lookahead);
+            assert_eq!(direct.is_empty(), exhausted);
+            assert_eq!(
+                selection.direct_ron_yaku,
+                Some(ProspectiveHanVerdict::Unknown)
+            );
+        }
     }
 
     #[test]
@@ -4323,6 +4634,7 @@ mod tests {
                 &melds,
                 &evaluations,
                 None,
+                false,
             )
             .expect("鳴き後の打牌を選べる")
         });
@@ -4333,6 +4645,7 @@ mod tests {
                 &melds,
                 &evaluations,
                 Some(CALL_TWO_SHANTEN_SPEED_MIN_HAN),
+                false,
             )
             .expect("鳴き後の打牌を選べる")
         });
@@ -4460,9 +4773,9 @@ mod tests {
     }
 
     #[test]
-    fn the_two_shanten_speed_policy_does_not_override_an_opponent_reach() {
-        // 他家リーチ時は速度優先 policy でも鳴かない。判定は従来どおり OpponentReached で、
-        // 高打点・残り自摸の材料も評価しない。
+    fn the_two_shanten_speed_and_near_value_policies_do_not_override_an_opponent_reach() {
+        // 他家リーチ時は速度優先・僅差のどちらの policy でも鳴かない。判定は従来どおり
+        // OpponentReached で、比較やロン役の材料も評価しない。
         let ctx = reached_two_shanten_reaction_context(
             &TWO_SHANTEN_CALL_PON_HAND,
             TWO_SHANTEN_CALL_PON_TARGET,
@@ -5530,6 +5843,7 @@ mod tests {
                     CallIishantenComparison::PassNotLower
                 },
                 speed: not_applied_speed(),
+                direct_ron_yaku: None,
             }),
             eligible: reason == CallDecisionReason::EligibleTwoShantenSelfTsumo,
             reason,
@@ -6943,6 +7257,90 @@ mod tests {
             Meld::new(MeldKind::Pon, tiles(&[128, 129, 130]), Some(tile(128))),
         ];
         threatened_reaction_context(hand, melds, target, remaining_tiles)
+    }
+
+    #[test]
+    fn direct_ron_yaku_is_not_requested_for_actionable_open_hand_threats() {
+        use crate::open_hand_threat::OpenHandThreatLevel;
+        // 判定に必要な実牌姿と Call 値は既存評価から取得する。残り自摸8回なので
+        // 速度優先条件は対象外。比較に同じ値の Pass を渡し、僅差条件だけを確認する。
+        let base = valued_two_shanten_reaction_context(
+            &TWO_SHANTEN_CALL_PON_HAND,
+            TWO_SHANTEN_CALL_PON_TARGET,
+            Some(1),
+            Some(32),
+        );
+        let action = pon_action(TWO_SHANTEN_CALL_PON_TARGET, &TWO_SHANTEN_CALL_PON_CONSUMED);
+        for level in [
+            OpenHandThreatLevel::None,
+            OpenHandThreatLevel::Caution,
+            OpenHandThreatLevel::Danger,
+        ] {
+            let melds = match level {
+                OpenHandThreatLevel::Caution => danger_open_hand_melds()[..1].to_vec(),
+                OpenHandThreatLevel::Danger => danger_open_hand_melds(),
+                _ => vec![],
+            };
+            let mut discards = base.discards().clone();
+            if level == OpenHandThreatLevel::Caution {
+                discards[2] = tiles(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+            }
+            let mut visible = base.visible_tiles().to_vec();
+            visible.extend(melds.iter().flat_map(|meld| meld.tiles().iter().copied()));
+            visible.extend(discards[2].iter().copied());
+            let ctx = GameContext::from_parts_with_melds(
+                None,
+                base.hand_tiles().to_vec(),
+                vec![],
+                base.round_wind(),
+                base.seat_wind(),
+                visible,
+                Some(0),
+                Some(0),
+                discards,
+                [false; 4],
+                [base.own_melds().unwrap().to_vec(), vec![], melds, vec![]],
+            )
+            .with_reaction_source_player(Some(1))
+            .with_table_state_facts(crate::context::TableStateFacts {
+                remaining_tiles: Some(32),
+                ..Default::default()
+            });
+            assert_eq!(
+                classify_open_hand_threats(&player_threat_facts_from_context(&ctx))[2].level(),
+                Some(level)
+            );
+            let (_, candidate) = single_candidate(&ctx, &action, false);
+            let comparison = candidate.two_shanten_self_tsumo.unwrap();
+            let can_apply = level == OpenHandThreatLevel::None;
+            assert_eq!(
+                comparison.direct_ron_yaku,
+                can_apply.then_some(ProspectiveHanVerdict::AtLeast)
+            );
+            assert!(!comparison.speed.is_satisfied());
+            let value = comparison.call_expected_self_tsumo_value.unwrap();
+            assert!(value > 0);
+            let mut candidates = [candidate];
+            apply_two_shanten_self_tsumo_policy(
+                &ctx,
+                &mut candidates,
+                Some(PassSelfTsumoContinuation {
+                    kind: PassSelfTsumoContinuationKind::TwoShanten,
+                    value: Some(value),
+                    elapsed: Duration::ZERO,
+                }),
+                &mut CallDecisionTimer::disabled(),
+            );
+            assert_eq!(
+                candidates[0].reason,
+                if can_apply {
+                    CallDecisionReason::EligibleTwoShantenNearValue
+                } else {
+                    CallDecisionReason::PassSelfTsumoNotLower
+                }
+            );
+            assert_eq!(candidates[0].eligible, can_apply);
+        }
     }
 
     // 同じ局面で、鳴き後の選択打牌だけを Danger の相手に対する一時通過牌にする。見え牌も
