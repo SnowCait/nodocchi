@@ -13,7 +13,7 @@
 | 複数リーチ (全員 exact 利用可) | Genbutsu → リーチ者ごとの exact `R/T` を worst-first に並べた lexicographic minimax |
 | 1人でも exact 利用不可 | Genbutsu → 局面全体を legacy HonorSafety / wall / Suji ordering |
 
-exact path はリーチ者を1人ずつ既存の single-player hidden-hand model で評価します。単独リーチはその評価が1要素になった場合、複数リーチは要素が2〜3個の vector になった場合です。同じ `R/T` 表現と comparator は [OpenHand Defense](#openhand-defense) でも使いますが、[Combined Defense](#combined-defense) には接続しません。
+exact path はリーチ者を1人ずつ既存の single-player hidden-hand model で評価します。単独リーチはその評価が1要素になった場合、複数リーチは要素が2〜3個の vector になった場合です。同じ `R/T` 表現と comparator は [OpenHand Defense](#openhand-defense) と [Combined Defense](#combined-defense) でも使います。
 
 ### Genbutsu
 
@@ -357,14 +357,15 @@ target の1人でも exact model unavailable なら partial exact と heuristic 
 
 1. `SafeAgainstAllThreats`
 2. `SameHandPassed`
-3. `HonorSafety`
-4. `SuitedSafety`
+3. `ExactRonRisk`
+4. `HonorSafety`
+5. `SuitedSafety`
 
 `SameHandPassed` の条件は OpenHand Defense と同じで、全 target が hard-safe または same-hand passed で覆われ、少なくとも1人は same-hand passed だけを根拠とする牌です。same-hand passed を根拠にできるのは `HighOpenHand` の target だけで、`Riichi` の target には適用しません。候補が複数ある場合は hard-safe な target 数が多いものを優先し、同数なら合法 Dahai の元順序を維持します。
 
 その牌が hard-safe な target と same-hand passed のある target は、それより弱い heuristic の集約から除き、その相手の無スジや役牌価値を持ち込みません。wall は見え牌由来なので全 target で共有します。
 
-Combined Defense には exact hidden-hand model を接続せず、従来の heuristic ordering を維持します。
+上の2分類で決まらない場合は、`Riichi` の target には Riichi Defense と同じ exact hidden-hand model を、`HighOpenHand` の target には OpenHand Defense と同じ conditional-tenpai model を使います。全 target の `R/T` を危険な順に並べた lexicographic minimax で候補を比較し、exact tie は合法 Dahai の元順序を維持します。1 target でも exact model が利用できない場合や、exact 比較で候補を選択できない場合は、局面全体を従来の heuristic ordering に戻します。partial exact と heuristic は混在させません。
 
 ## target ごとのロン安全根拠
 
