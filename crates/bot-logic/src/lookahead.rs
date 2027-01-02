@@ -226,6 +226,7 @@ use crate::selection::{
     ForwardMetricAccumulator, ForwardMetrics, TenpaiWaitMetric, WeightedForwardMetric,
     best_discard_selection_index_with_forward_metrics_for_views, forward_target_mask,
     forward_target_mask_for_views, requires_forward_metrics,
+    two_shanten_progress_forward_target_mask,
 };
 use crate::self_tsumo::{
     SelfTsumoContinuationValue, SelfTsumoFacts, SelfTsumoPath, TenpaiTsumoValue,
@@ -1858,7 +1859,9 @@ fn best_two_shanten_progress_continuation_among_observed<T>(
     mut begin: impl FnMut(),
     mut finish: impl FnMut() -> T,
 ) -> Option<(usize, Option<SelfTsumoContinuationValue>, T)> {
-    let indices: Vec<usize> = forward_target_mask(evaluations)
+    // 3向聴 Progress 値は比較しないので IsolatedHonor で先に決着する候補は除く。
+    // 後続の forward_metrics へもその候補を渡さない。
+    let indices: Vec<usize> = two_shanten_progress_forward_target_mask(evaluations)
         .into_iter()
         .enumerate()
         .filter_map(|(index, target)| target.then_some(index))
