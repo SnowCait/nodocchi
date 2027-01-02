@@ -674,6 +674,8 @@ pub struct LookaheadInputs<'a> {
     // 現在打牌後に自分へ残っている自摸機会。exact な fact を持たない経路では `None`。
     own_future_draws: Option<u32>,
     same_shanten_downstream: bool,
+    // Full 追加 SameShanten の scalar 集計だけが、比較に不要なロン打点を省略できる。
+    skip_single_tenpai_prospective_value: bool,
     // 1手目の打牌前の手牌。深い枝の状態と同じ型で持ち、段ごとに別の組み立てをしない。
     root: HandState,
     // この探索で評価済みの base 打牌評価。
@@ -855,6 +857,7 @@ impl<'a> LookaheadInputs<'a> {
             tsumo_valuator: None,
             own_future_draws: None,
             same_shanten_downstream: false,
+            skip_single_tenpai_prospective_value: false,
             root: HandState {
                 counts: TileCounts::from_tiles(tiles.iter().copied()),
                 // 探索中の state は物理牌 ID の昇順という正規形で持つ ([`HandState`])。起点も
@@ -1563,7 +1566,11 @@ pub fn two_shanten_expected_self_tsumo_value_for_candidate_from_progress(
     }
     let facts = inputs.self_tsumo_facts()?;
     let branch = CandidateBranch::new(&inputs.root, evaluation)?;
-    let same_shanten = two_shanten_same_shanten_continuation(inputs, &branch, facts)?;
+    // この追加評価が集計するのはツモ値だけ。次打牌の比較に使わないロン打点は要らないが、
+    // 通常診断や Progress 評価の入力・base / 構造評価 memo はそのまま使う。
+    let mut scalar_inputs = inputs.clone();
+    scalar_inputs.skip_single_tenpai_prospective_value = true;
+    let same_shanten = two_shanten_same_shanten_continuation(&scalar_inputs, &branch, facts)?;
     Some(progress_self_tsumo_value.saturating_add(same_shanten.expected_payment))
 }
 
@@ -3099,10 +3106,25 @@ fn next_discard_uncached(
         .map(|evaluation| decorated_evaluation(inputs, state, evaluation))
         .collect();
 
-    let values: Vec<_> = evaluations
-        .iter()
-        .map(|&evaluation| prospective_value(inputs, state, evaluation))
-        .collect();
+    // テンパイ候補が1件だけなら向聴数で最善打牌が確定し、ロン打点の比較は不要。
+    // 同値候補を抽出する経路、または診断と探索結果 memo を共有する経路では省略しない。
+    let values: Vec<_> = if inputs.skip_single_tenpai_prospective_value
+        && inputs.search_state_memo.is_none()
+        && !collect_ties
+        && evaluations
+            .iter()
+            .filter(|evaluation| evaluation.min_shanten_after_discard() == TENPAI_SHANTEN)
+            .take(2)
+            .count()
+            == 1
+    {
+        Vec::new()
+    } else {
+        evaluations
+            .iter()
+            .map(|&evaluation| prospective_value(inputs, state, evaluation))
+            .collect()
+    };
     let metrics: Vec<_> = values
         .iter()
         .map(|&value| ForwardMetrics::from_prospective_value(value))
@@ -3125,7 +3147,7 @@ fn next_discard_uncached(
     (
         NextDiscard {
             tsumo_continuation: tenpai_tsumo_value(inputs, state, evaluation),
-            prospective_value: values[index],
+            prospective_value: values.get(index).copied().flatten(),
             evaluation: Some(evaluation.to_evaluation()),
         },
         ties.map(|ties| {
@@ -7252,6 +7274,74 @@ mod tests {
         assert!(paired.hit_probability <= crate::self_tsumo::TSUMO_PROBABILITY_SCALE);
     }
 
+    #[derive(Default)]
+    struct CountingTenpaiValuator(std::cell::Cell<usize>);
+
+    impl ProspectiveTenpaiValuator for CountingTenpaiValuator {
+        fn tenpai_value(&self, tenpai: &ProspectiveTenpai<'_>) -> Option<u64> {
+            self.0.set(self.0.get() + 1);
+            ACCEPTANCE_REMAINING_VALUATOR.tenpai_value(tenpai)
+        }
+    }
+
+    #[test]
+    fn scalar_full_addition_only_skips_ron_scoring_without_a_tenpai_comparison() {
+        // 3副露の 113m 45p は 3m 切りだけが聴牌。11m 345p は複数の聴牌候補を持つ。
+        for (tiles, single) in [
+            (ids(&[0, 1, 8, 48, 53]), true),
+            (ids(&[0, 1, 44, 48, 53]), false),
+        ] {
+            let situation =
+                visible_situation(&tiles, fixed(3), Vec::new(), None, None, tiles.clone());
+            let candidates = situation
+                .evaluations
+                .iter()
+                .filter(|evaluation| evaluation.min_shanten_after_discard() == TENPAI_SHANTEN)
+                .count();
+            assert!(candidates > 0);
+            assert_eq!(candidates == 1, single);
+            let valuator = CountingTenpaiValuator::default();
+            let inputs = self_tsumo_inputs(&situation, &FIXED_TSUMO_VALUATOR)
+                .with_prospective_valuator(&valuator);
+            let normal = next_discard(&inputs, &inputs.root);
+            assert_eq!(valuator.0.replace(0), candidates);
+            assert!(normal.prospective_value.is_some());
+            assert!(normal.tsumo_continuation.is_some());
+
+            let mut scalar = inputs.clone();
+            scalar.skip_single_tenpai_prospective_value = true;
+            let simplified = next_discard(&scalar, &scalar.root);
+            assert_eq!(simplified.evaluation, normal.evaluation);
+            assert_eq!(simplified.tsumo_continuation, normal.tsumo_continuation);
+            assert_eq!(
+                simplified.prospective_value,
+                if single {
+                    None
+                } else {
+                    normal.prospective_value
+                }
+            );
+            assert_eq!(valuator.0.replace(0), if single { 0 } else { candidates });
+
+            // 同値抽出を要求した場合と、通常診断にも使われる同一 state memo には完全な値を残す。
+            let (with_ties, _) = next_discard_selection(&scalar, &scalar.root, true);
+            assert_eq!(with_ties.prospective_value, normal.prospective_value);
+            assert_eq!(valuator.0.replace(0), candidates);
+            let memoed = scalar.with_search_state_memo();
+            let memoed_value = next_discard(&memoed, &memoed.root);
+            assert_eq!(memoed_value.prospective_value, normal.prospective_value);
+            assert_eq!(valuator.0.replace(0), candidates);
+            let mut complete = memoed.clone();
+            complete.skip_single_tenpai_prospective_value = false;
+            let reused = next_discard(&complete, &complete.root);
+            assert_eq!(reused.evaluation, normal.evaluation);
+            assert_eq!(reused.tsumo_continuation, normal.tsumo_continuation);
+            assert_eq!(reused.prospective_value, normal.prospective_value);
+            assert_eq!(valuator.0.get(), 0);
+            assert_eq!(complete.search_state_memo_stats().next_discard_hits, 1);
+        }
+    }
+
     #[test]
     fn two_shanten_discard_candidate_values_match_their_awaiting_draw_helpers() {
         // 打牌候補の入口は、その打牌後の state を「次の自摸を待つ2向聴 state」として渡した場合と
@@ -7260,15 +7350,19 @@ mod tests {
         // 打牌後の state を組み立て直す側は切った牌が見え牌になるので、候補側も見え牌を反映した
         // 既存 semantics で評価する。
         let situation = visible_situation(&tiles, fixed(3), Vec::new(), None, None, tiles.clone());
-        let inputs = self_tsumo_inputs(&situation, &FIXED_TSUMO_VALUATOR);
+        let valuator = CountingTenpaiValuator::default();
+        let inputs = self_tsumo_inputs(&situation, &FIXED_TSUMO_VALUATOR)
+            .with_prospective_valuator(&valuator);
         let facts = inputs.self_tsumo_facts().expect("材料が揃っている");
 
         let evaluation = situation.evaluations.first().expect("打牌候補がある");
         assert_eq!(evaluation.min_shanten_after_discard(), RYANSHANTEN_SHANTEN);
         let value = two_shanten_expected_self_tsumo_value_for_candidate(&inputs, evaluation)
             .expect("ツモ打点を確定できる");
+        let full_calls = valuator.0.replace(0);
         let progress = two_shanten_progress_self_tsumo_value_for_candidate(&inputs, evaluation)
             .expect("ツモ打点を確定できる");
+        let progress_calls = valuator.0.replace(0);
         assert!(value > 0);
         assert!(progress > 0);
         assert_eq!(
@@ -7278,12 +7372,25 @@ mod tests {
             Some(value)
         );
 
+        let additional_calls = valuator.0.replace(0);
+        assert!(progress_calls > 0);
+        assert!(additional_calls > 0);
+        assert!(full_calls > progress_calls + additional_calls);
+
+        // 追加 scalar 評価後も元の入力を使う通常の Full 値・ロン打点計算は省略されない。
+        assert_eq!(
+            two_shanten_expected_self_tsumo_value_for_candidate(&inputs, evaluation),
+            Some(value)
+        );
+        assert_eq!(valuator.0.replace(0), full_calls);
+
         let (discarded, concealed) =
             split_discarded_tile(situation.tiles.clone(), evaluation).expect("打牌を確定できる");
         let mut visible = concealed.clone();
         visible.push(discarded);
         let awaiting = LookaheadInputs::new(&concealed, fixed(3), &[], None, None)
             .with_visible_tiles(&visible)
+            .with_prospective_valuator(&valuator)
             .with_tsumo_valuator(&FIXED_TSUMO_VALUATOR)
             .with_own_future_draws(facts.own_future_draws);
 
