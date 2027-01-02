@@ -459,7 +459,10 @@ IsolatedHonor まで同順位の ForwardTargets cohort 全候補をまず A の 
 順位付けます。provisional 1位と2位の Progress-only 値が strict に異なり、かつ既存の
 `discarded_dora_count` が異なる場合だけ、その2候補に B を追加した Full 値で pairwise
 再比較します。Progress-only が同値の場合は B を計算せず、後続 comparator と stable
-order に委ねます。赤5だけで gate は広げません。
+order に委ねます。赤5だけで gate は広げません。Full の追加 SameShanten 枝からツモ値だけを集計する場合は、
+探索結果 memo を使わず、かつ将来打牌の聴牌候補が1件だけで向聴数で決着する局面に限り、
+比較に不要なロン打点の計算を省略します。複数の聴牌候補がある場合や通常の診断・Progress
+評価では従来どおり比較に必要なロン打点を計算し、いずれもツモ打点と探索範囲は変えません。
 
 Progress-only の cohort 配列と Full の2候補 pair は別々に既存 comparator へ渡します。
 Full 値を上位2候補だけに入れた配列で全候補を比較することはありません。
