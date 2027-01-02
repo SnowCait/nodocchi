@@ -1,9 +1,8 @@
 //! 3向聴 Progress self-tsumo 評価の1向聴 continuation scope A/B 比較。
 //!
-//! A (progress+same-shanten) と B (progress-only) の違いは1向聴到達後に
-//! [`bot_logic::DrawTransition::SameShanten`] のツモを追うかどうかだけで、3→2 / 2→1 の探索も、
-//! ツモ後の最良打牌の比較も、テンパイ到達後の terminal scoring も、確率・残り自摸機会・unknown
-//! 伝播も両方式で同じ primitive を共有する。
+//! A (progress+same-shanten) は比較用の旧方式、B (progress-only) は production の方式。
+//! 1向聴到達後の [`bot_logic::DrawTransition::SameShanten`] の有無と、2→1の仮想打牌が完全
+//! 同値な場合の再比較 (B のみ) が異なる。terminal scoring・確率・残り自摸機会は共有する。
 //!
 //! production の3向聴軸は B と同じ ProgressOnly で、A は比較用の全枝方式。この module 自体は
 //! 比較のための計測だけを行い、production の打牌選択経路を差し替えることはない。
@@ -313,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn the_progress_only_scope_only_drops_the_one_shanten_same_shanten_branches() {
+    fn the_progress_only_scope_does_not_search_one_shanten_same_shanten_branches() {
         // 3→2 の枝数は両方式で同じで、1向聴の SameShanten 枝とその先だけが消える。
         let (context, actions) = open_three_shanten_context();
         let progress_and_same_shanten = profile_three_shanten_continuation_scope(

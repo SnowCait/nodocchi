@@ -701,7 +701,7 @@ struct SearchStateMemo {
     two_shanten:
         HashMap<ContinuationMemoKey, Option<SelfTsumoContinuationValue>, CountHasherBuilder>,
     iishanten: HashMap<ContinuationMemoKey, Option<SelfTsumoContinuationValue>, CountHasherBuilder>,
-    next_discard: HashMap<HandState, NextDiscard, CountHasherBuilder>,
+    next_discard: HashMap<HandState, NextDiscardSelection, CountHasherBuilder>,
     same_shanten_next_discard:
         HashMap<SameShantenNextDiscardKey, Option<SameShantenNextDiscard>, CountHasherBuilder>,
     stats: SearchStateMemoStats,
@@ -709,6 +709,9 @@ struct SearchStateMemo {
 
 // continuation の値は追う枝の範囲でも変わるため、範囲まで含めて同じ入力だけを共有する。
 type ContinuationMemoKey = (CandidateBranch, u32, u32, IishantenContinuationScope);
+
+// winner は両経路で共有する。同値候補の None は未抽出、Some(空) は抽出済みだが同値候補なし。
+type NextDiscardSelection = (NextDiscard, Option<Vec<DiscardEvaluation>>);
 
 // 手変わり枝の2手目打牌は state・horizon・その先で追う枝の範囲だけで決まる。
 type SameShantenNextDiscardKey = (HandState, u32, u32, DownstreamScope);
@@ -728,8 +731,8 @@ pub struct SearchStateMemoStats {
 
 /// 3向聴 Progress 評価が1向聴 state で追う枝の範囲。
 ///
-/// 変わるのはこの1点だけで、ツモ牌の列挙・残枚数・物理牌 variant・打牌比較・terminal
-/// scoring・確率・horizon・unknown 伝播はどちらでも同じ primitive を通る。
+/// ツモ牌の列挙・残枚数・物理牌 variant・terminal scoring・確率・horizon は共通。
+/// ProgressOnly では2→1ツモ後の浅い比較が完全同値の候補だけを Progress 値で再比較する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum IishantenContinuationScope {
     /// 1向聴到達後も Progress と SameShanten の両方を追う。3向聴起点では比較用。
@@ -1582,8 +1585,8 @@ pub fn two_shanten_progress_self_tsumo_value_for_candidate(
 /// [`two_shanten_progress_self_tsumo_value_for_candidate`] と同じ値を、1向聴 continuation を探索
 /// するたびにその探索結果を観測器へ渡しながら求める。
 ///
-/// 探索も値も観測器の有無で変わらない。観測器が受け取るのは値の集計に使った枝そのもので、
-/// 観測のために枝を探索し直さない。
+/// 探索も値も観測器の有無で変わらない。観測器が受け取るのは実際に評価した枝
+/// (ProgressOnly では完全同値の候補の追加評価も含む) で、観測のために探索し直さない。
 pub fn two_shanten_progress_self_tsumo_value_for_candidate_observed(
     inputs: &LookaheadInputs,
     evaluation: &DiscardEvaluation,
@@ -1656,10 +1659,9 @@ pub fn three_shanten_progress_self_tsumo_value_for_candidate(
 ///
 /// production の3向聴打牌比較と診断表示はどちらもこの入口を共有する。
 ///
-/// [`three_shanten_progress_self_tsumo_value_for_candidate`] との違いは、1向聴 state から
-/// [`DrawTransition::SameShanten`] のツモを追わないことだけ。3→2、2→1 の探索も、ツモ後の
-/// 最良打牌の比較も、テンパイ到達後の terminal scoring も、残枚数・物理牌 variant・確率・
-/// 残り自摸機会・unknown 伝播も同じ primitive をそのまま通る。
+/// [`three_shanten_progress_self_tsumo_value_for_candidate`] と異なり、1向聴 state から
+/// [`DrawTransition::SameShanten`] を追わず、2→1後の浅い比較が完全同値の候補だけを
+/// 1向聴 Progress 値で再比較する。それ以外は既存の scoring・確率・比較を共有する。
 ///
 /// 1向聴を直接評価する通常の `ExpectedSelfTsumoValue` は変わらず SameShanten も追う。
 pub fn three_shanten_progress_only_self_tsumo_value_for_candidate(
@@ -1717,8 +1719,8 @@ fn awaiting_draw_three_shanten_continuation(
     )
 }
 
-// 3向聴候補1件の Progress 寄与。2方式は1向聴 continuation の枝の範囲だけが違い、探索も集計も
-// この1本を共有する。
+// 3向聴候補1件の Progress 寄与。2方式は同じ探索・集計を共有し、1向聴の枝の範囲と
+// 2→1後の完全同値候補の再比較は continuation scope で決まる。
 fn three_shanten_value(
     inputs: &LookaheadInputs,
     evaluation: &DiscardEvaluation,
@@ -2207,7 +2209,9 @@ fn iishanten_continuation_after_progress_draw(
     let Some(state) = branch.state_after_draw(drawable.tile, variant.tile) else {
         return Some(SelfTsumoContinuationValue::default());
     };
-    let Some(evaluation) = next_discard(inputs, &state).evaluation else {
+    let collect_ties = inputs.iishanten_continuation == IishantenContinuationScope::ProgressOnly;
+    let (next, alternatives) = next_discard_selection(inputs, &state, collect_ties);
+    let Some(evaluation) = next.evaluation else {
         return Some(SelfTsumoContinuationValue::default());
     };
     if evaluation.min_shanten_after_discard() != IISHANTEN_SHANTEN {
@@ -2220,9 +2224,50 @@ fn iishanten_continuation_after_progress_draw(
         unknown_tiles: path.terminal_unknown_tiles(facts),
         own_future_draws: path.terminal_own_future_draws(facts),
     };
+    let original_value = evaluate_iishanten_progress_candidate(
+        inputs,
+        branch,
+        variant,
+        &state,
+        &evaluation,
+        continuation,
+        observer,
+    )?;
+    let mut best = original_value;
+    // 3向聴起点の Progress-only でだけ、浅い比較の完全同値候補の continuation を比較する。
+    // 同値でない候補や SameShanten 枝は追加せず、他の起点の打牌選択も変えない。
+    for alternative in alternatives.as_deref().unwrap_or_default() {
+        let Some(value) = evaluate_iishanten_progress_candidate(
+            inputs,
+            branch,
+            variant,
+            &state,
+            alternative,
+            continuation,
+            observer,
+        ) else {
+            // 同値 cohort に unknown があれば追加軸は使わず、既存の winner に戻る。
+            return Some(original_value.weighted_by(path));
+        };
+        if value.expected_payment > best.expected_payment {
+            best = value;
+        }
+    }
+    Some(best.weighted_by(path))
+}
+
+fn evaluate_iishanten_progress_candidate(
+    inputs: &LookaheadInputs,
+    branch: &CandidateBranch,
+    variant: PhysicalTileVariant,
+    state: &HandState,
+    evaluation: &DiscardEvaluation,
+    continuation: SelfTsumoFacts,
+    observer: &mut impl TwoShantenProgressContinuationObserver,
+) -> Option<SelfTsumoContinuationValue> {
     let key = if inputs.search_state_memo.is_some() {
         Some((
-            CandidateBranch::new(&state, &evaluation)?,
+            CandidateBranch::new(state, evaluation)?,
             continuation.unknown_tiles,
             continuation.own_future_draws,
             inputs.iishanten_continuation,
@@ -2234,14 +2279,14 @@ fn iishanten_continuation_after_progress_draw(
         let mut memo = memo.borrow_mut();
         if let Some(value) = memo.iishanten.get(key.as_ref().unwrap()).copied() {
             memo.stats.iishanten_hits += 1;
-            return value.map(|value| value.weighted_by(path));
+            return value;
         }
         memo.stats.iishanten_misses += 1;
     }
     let value = search(
         inputs,
-        &state,
-        &evaluation,
+        state,
+        evaluation,
         inputs.iishanten_continuation.scopes(),
         Some(continuation),
     )
@@ -2251,7 +2296,7 @@ fn iishanten_continuation_after_progress_draw(
             concealed_tiles: &branch.next_tiles,
             discarded_tiles: &branch.discarded,
             drawn_tile: variant.tile,
-            next_discard: &evaluation,
+            next_discard: evaluation,
             draws,
         });
     })
@@ -2259,7 +2304,7 @@ fn iishanten_continuation_after_progress_draw(
     if let Some(memo) = &inputs.search_state_memo {
         memo.borrow_mut().iishanten.insert(key.unwrap(), value);
     }
-    value.map(|value| value.weighted_by(path))
+    value
 }
 
 /// 打牌候補1件について、same-shanten 手変わりの前方集計値を求める。
@@ -3005,15 +3050,32 @@ struct SameShantenNextDiscard {
 // 決まっているため、赤5も通常打牌評価と同じ経路で反映できる。テンパイへ進む候補には将来打点を
 // 付け、比較の打点軸へ渡す。
 fn next_discard(inputs: &LookaheadInputs, state: &HandState) -> NextDiscard {
+    next_discard_selection(inputs, state, false).0
+}
+
+fn next_discard_selection(
+    inputs: &LookaheadInputs,
+    state: &HandState,
+    collect_ties: bool,
+) -> NextDiscardSelection {
     if let Some(memo) = &inputs.search_state_memo {
         let mut memo = memo.borrow_mut();
-        if let Some(value) = memo.next_discard.get(state).cloned() {
+        if let Some((winner, ties)) = memo.next_discard.get(state)
+            && (!collect_ties || ties.is_some())
+        {
+            // 通常経路では同値候補を複製しない。
+            let value = (
+                winner.clone(),
+                if collect_ties { ties.clone() } else { None },
+            );
             memo.stats.next_discard_hits += 1;
             return value;
         }
         memo.stats.next_discard_misses += 1;
     }
-    let value = next_discard_uncached(inputs, state);
+    // winner だけの memo に同値候補が必要になったときだけ、既存の base 評価を再利用して
+    // comparator を通し、同じ state の memo を補完する。
+    let value = next_discard_uncached(inputs, state, collect_ties);
     if let Some(memo) = &inputs.search_state_memo {
         memo.borrow_mut()
             .next_discard
@@ -3022,7 +3084,11 @@ fn next_discard(inputs: &LookaheadInputs, state: &HandState) -> NextDiscard {
     value
 }
 
-fn next_discard_uncached(inputs: &LookaheadInputs, state: &HandState) -> NextDiscard {
+fn next_discard_uncached(
+    inputs: &LookaheadInputs,
+    state: &HandState,
+    collect_ties: bool,
+) -> NextDiscardSelection {
     let base = inputs.base_evaluations(&state.counts, &state.seen);
     // base 評価と node 固有の decoration は深い Progress 比較とも共有する。
     let evaluations: Vec<_> = base
@@ -3039,17 +3105,33 @@ fn next_discard_uncached(inputs: &LookaheadInputs, state: &HandState) -> NextDis
         .map(|&value| ForwardMetrics::from_prospective_value(value))
         .collect();
 
-    let Some(index) =
+    let selected = if collect_ties {
+        crate::selection::best_discard_selection_with_iishanten_ties_for_views(
+            &evaluations,
+            &metrics,
+        )
+        .map(|(index, ties)| (index, Some(ties)))
+    } else {
         best_discard_selection_index_with_forward_metrics_for_views(&evaluations, &metrics)
-    else {
-        return NextDiscard::default();
+            .map(|index| (index, None))
+    };
+    let Some((index, ties)) = selected else {
+        return (NextDiscard::default(), collect_ties.then(Vec::new));
     };
     let evaluation = evaluations[index];
-    NextDiscard {
-        tsumo_continuation: tenpai_tsumo_value(inputs, state, evaluation),
-        prospective_value: values[index],
-        evaluation: Some(evaluation.to_evaluation()),
-    }
+    (
+        NextDiscard {
+            tsumo_continuation: tenpai_tsumo_value(inputs, state, evaluation),
+            prospective_value: values[index],
+            evaluation: Some(evaluation.to_evaluation()),
+        },
+        ties.map(|ties| {
+            ties.into_iter()
+                .filter(|&i| i != index)
+                .map(|i| evaluations[i].to_evaluation())
+                .collect()
+        }),
+    )
 }
 
 fn decorated_evaluation<'a>(
@@ -6328,6 +6410,140 @@ mod tests {
             three_shanten_progress_only_self_tsumo_value_for_candidate(&shared, evaluation),
             Some(progress)
         );
+    }
+
+    #[test]
+    fn progress_only_revisits_stable_order_ties_but_preserves_the_unknown_fallback() {
+        // 1p切り→5sツモ→8p切りの2向聴。次の5pツモで 8m/7s 切りが完全同値。
+        let hand = ids(&[0, 8, 19, 21, 30, 52, 55, 72, 74, 83, 84, 89, 96]);
+        let mut visible = hand.clone();
+        visible.extend(ids(&[37, 66, 91, 69, 122, 110, 4, 15, 35, 116]));
+        let indicator = ids(&[91]);
+        let make_inputs = |scope| {
+            LookaheadInputs::new(
+                &hand,
+                fixed(0),
+                &indicator,
+                TileType::new(27),
+                TileType::new(30),
+            )
+            .with_visible_tiles(&visible)
+            .with_own_future_draws(8)
+            .with_iishanten_continuation(scope)
+        };
+        let acceptance = awaiting_draw_acceptance(&hand, fixed(0), &visible);
+        assert_eq!(acceptance.current_min_shanten(), RYANSHANTEN_SHANTEN);
+        let draw = drawable(
+            acceptance
+                .tiles
+                .iter()
+                .find(|accepted| accepted.tile.to_mjai_string() == "5p")
+                .unwrap(),
+        );
+        let inputs = make_inputs(IishantenContinuationScope::ProgressOnly)
+            .with_tsumo_valuator(&FIXED_TSUMO_VALUATOR)
+            .with_search_state_memo();
+        let branch = CandidateBranch::from_waiting_state(&inputs.root);
+        let variant = branch.variants_of(&draw).next().unwrap();
+        let facts = inputs.self_tsumo_facts().unwrap();
+        let path = SelfTsumoPath::immediate(variant.remaining, facts.unknown_tiles).unwrap();
+        let continuation = SelfTsumoFacts {
+            unknown_tiles: path.terminal_unknown_tiles(facts),
+            own_future_draws: path.terminal_own_future_draws(facts),
+        };
+        let state = branch.state_after_draw(draw.tile, variant.tile).unwrap();
+        // 同じ state を通常経路から先に評価しても、候補の抽出・保持は行わない。
+        let shallow = next_discard(&inputs, &state).evaluation.unwrap();
+        assert_eq!(shallow.discard.to_mjai_string(), "8m");
+        let memo = inputs.search_state_memo.as_ref().unwrap();
+        assert!(memo.borrow().next_discard[&state].1.is_none());
+        let (next, alternatives) = next_discard_selection(&inputs, &state, true);
+        assert_eq!(next.evaluation.as_ref().unwrap().discard, shallow.discard);
+        let alternatives = alternatives.unwrap();
+        assert_eq!(alternatives.len(), 1);
+        assert_eq!(alternatives[0].discard.to_mjai_string(), "7s");
+
+        // 補完済みの同じ memo から両経路が winner を共有し、通常経路では候補を返さない。
+        let before = inputs.search_state_memo_stats();
+        let (normal, ties) = next_discard_selection(&inputs, &state, false);
+        assert_eq!(normal.evaluation.unwrap().discard, shallow.discard);
+        assert!(ties.is_none());
+        let (next, ties) = next_discard_selection(&inputs, &state, true);
+        assert_eq!(next.evaluation.unwrap().discard, shallow.discard);
+        assert_eq!(ties.unwrap()[0].discard, alternatives[0].discard);
+        let after = inputs.search_state_memo_stats();
+        assert_eq!(after.next_discard_hits, before.next_discard_hits + 2);
+        assert_eq!(after.next_discard_misses, before.next_discard_misses);
+        let value_for = |inputs: &LookaheadInputs, candidate: &DiscardEvaluation| {
+            evaluate_iishanten_progress_candidate(
+                inputs,
+                &branch,
+                variant,
+                &state,
+                candidate,
+                continuation,
+                &mut (),
+            )
+        };
+        let evaluate = |inputs: &LookaheadInputs| {
+            iishanten_continuation_after_progress_draw(
+                inputs,
+                &branch,
+                &draw,
+                variant,
+                facts,
+                &mut (),
+            )
+        };
+        let shallow_value = value_for(&inputs, &shallow).unwrap();
+        let alternative_value = value_for(&inputs, &alternatives[0]).unwrap();
+        assert!(alternative_value.expected_payment > shallow_value.expected_payment);
+        assert_eq!(evaluate(&inputs), Some(alternative_value.weighted_by(path)));
+        let uncached = make_inputs(IishantenContinuationScope::ProgressOnly)
+            .with_tsumo_valuator(&FIXED_TSUMO_VALUATOR);
+        assert_eq!(
+            evaluate(&uncached),
+            Some(alternative_value.weighted_by(path))
+        );
+
+        // 通常の2向聴起点では、従来どおり浅い winner の continuation を使う。
+        let full = make_inputs(IishantenContinuationScope::ProgressAndSameShanten)
+            .with_tsumo_valuator(&FIXED_TSUMO_VALUATOR)
+            .with_search_state_memo();
+        let full_value = value_for(&full, &shallow).unwrap();
+        assert_eq!(evaluate(&full), Some(full_value.weighted_by(path)));
+        assert!(
+            full.search_state_memo
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .next_discard
+                .values()
+                .all(|(_, ties)| ties.is_none())
+        );
+
+        // 7sを切った経路にだけ現れる7mのみの待ちを unknown にする。
+        struct UnknownSingleWait;
+        impl ProspectiveTsumoValuator for UnknownSingleWait {
+            fn tenpai_tsumo_value(
+                &self,
+                tenpai: &ProspectiveTenpai<'_>,
+            ) -> Option<TenpaiTsumoValue> {
+                if tenpai.acceptance.tiles.len() == 1
+                    && tenpai.acceptance.tiles[0].tile.to_mjai_string() == "7m"
+                {
+                    None
+                } else {
+                    FIXED_TSUMO_VALUATOR.tenpai_tsumo_value(tenpai)
+                }
+            }
+        }
+        let unknown = make_inputs(IishantenContinuationScope::ProgressOnly)
+            .with_tsumo_valuator(&UnknownSingleWait)
+            .with_search_state_memo();
+        assert!(value_for(&unknown, &alternatives[0]).is_none());
+        let shallow_value = value_for(&unknown, &shallow).unwrap();
+        assert_eq!(evaluate(&unknown), Some(shallow_value.weighted_by(path)));
     }
 
     #[test]

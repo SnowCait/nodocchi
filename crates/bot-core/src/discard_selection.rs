@@ -755,9 +755,9 @@ pub(crate) fn with_production_iishanten_continuation(
 /// ([`PRODUCTION_THREE_SHANTEN_CONTINUATION`])。3向聴の打牌候補集合を丸ごと持たない経路
 /// (鳴き後の2向聴候補比較) が、その到達先と同じ尺度で値を求めるための入口。
 ///
-/// 深度と探索内 memo は [`with_production_iishanten_continuation`] と同じで、変えるのは1向聴
-/// 到達後に追う枝の範囲だけ。探索内 memo の key はこの範囲を含むので、別 scope の結果と
-/// 混ざらない。
+/// 深度と探索内 memo は [`with_production_iishanten_continuation`] と同じで、3向聴用の
+/// Progress-only scope は2→1後の完全同値候補も同じ Progress 値で再比較する。
+/// 探索内 memo の key は scope を含むので、別 scope の結果と混ざらない。
 pub(crate) fn with_production_three_shanten_continuation(
     inputs: LookaheadInputs<'_>,
 ) -> LookaheadInputs<'_> {
@@ -2246,7 +2246,8 @@ fn production_three_shanten_progress_metrics(
 
 /// 3向聴 Progress 軸を、指定した1向聴 continuation scope の evaluator で評価する。
 ///
-/// 対象候補の絞り込みも比較も production と同じで、変わるのは1向聴到達後に追う枝だけ。
+/// 対象候補の絞り込みと起点の比較は production と同じ。1向聴で追う枝と2→1後の
+/// 完全同値候補の扱いが scope で変わる。
 /// `ProgressOnly` は production と同じ値になり、`ProgressAndSameShanten` は比較用。
 fn three_shanten_progress_metrics_with_continuation_scope(
     inputs: &LookaheadInputs<'_>,
@@ -7529,6 +7530,73 @@ pub(crate) mod tests {
             candidate("2s").three_shanten_progress_self_tsumo_value,
             Some(value("2s"))
         );
+    }
+
+    #[test]
+    fn three_shanten_progress_resolves_tied_iishanten_discards() {
+        // 東3局2巡目。5s → 5p/1s の後で 8m と 7s の浅い比較が同値になり、
+        // StableOrder だけで8mを選ぶと初手7s切りを僅かに過大評価していた局面。
+        let hand = [0, 8, 21, 30, 37, 52, 55, 66, 72, 74, 83, 84, 96].map(tile);
+        let drawn = tile(19);
+        let indicator = tile(91);
+        let discards = [
+            vec![tile(69), tile(122)],
+            vec![tile(110)],
+            vec![tile(4), tile(15)],
+            vec![tile(35), tile(116)],
+        ];
+        let visible = hand
+            .iter()
+            .copied()
+            .chain([drawn, indicator])
+            .chain(discards.iter().flatten().copied())
+            .collect();
+        let context = GameContext::from_parts_with_table_state(
+            Some(drawn),
+            hand.to_vec(),
+            vec![indicator],
+            TileType::from_mjai_type_str("E").ok(),
+            TileType::from_mjai_type_str("N").ok(),
+            visible,
+            Some(1),
+            Some(2),
+            discards,
+            [false; 4],
+        )
+        .with_table_state_facts(TableStateFacts {
+            remaining_tiles: Some(62),
+            honba: Some(0),
+            kyotaku_points: Some(0),
+            scores: Some([21800, 14800, 20800, 42600]),
+            kyoku: Some(3),
+        })
+        .with_history_furiten_facts(HistoryFuritenFacts {
+            same_turn: Some(false),
+            riichi_missed_win: Some(false),
+        });
+        let actions: Vec<_> = hand
+            .iter()
+            .copied()
+            .chain([drawn])
+            .map(|tile| LegalAction::Dahai { tile })
+            .collect();
+        let legal = legal_discard_evaluations(&context, &actions);
+        let metrics = production_selection_metrics(&context, &legal.tiles, &legal.evaluations);
+        let value = |discard: &str| {
+            let index = legal
+                .evaluations
+                .iter()
+                .position(|evaluation| evaluation.discard.to_mjai_string() == discard)
+                .unwrap();
+            assert_eq!(legal.evaluations[index].min_shanten_after_discard(), 3);
+            metrics.three_shanten[index]
+                .progress_self_tsumo_value
+                .unwrap()
+        };
+        assert!(value("1p") > 0);
+        assert_eq!(value("1p"), value("7s"));
+        assert_eq!(value("8p"), value("7s"));
+        assert_eq!(selected_discard(&context, &actions), "1p");
     }
 
     #[test]
