@@ -330,6 +330,7 @@ impl<'a> DiscardSelectionCandidate<'a> {
             expected_self_tsumo_value: self.expected_self_tsumo_value,
             two_shanten_expected_self_tsumo_value: None,
             three_shanten_progress_self_tsumo_value: None,
+            three_shanten_value_before_isolated_honor: false,
             current_tenpai_offense_weighted_total: self.current_tenpai_offense_weighted_total,
             current_tenpai_expected_self_tsumo_value: self.current_tenpai_expected_self_tsumo_value,
             current_tenpai_continuation_self_tsumo_value: self
@@ -354,6 +355,9 @@ pub(crate) struct DiscardSelectionCandidateView<'a> {
     pub expected_self_tsumo_value: Option<u64>,
     pub two_shanten_expected_self_tsumo_value: Option<u64>,
     pub three_shanten_progress_self_tsumo_value: Option<u64>,
+    // 孤立数牌・字牌を含む3向聴 ForwardTargets cohort 全体の値が確定した場合だけ true。
+    // unknown があっても従来の IsolatedHonor による cohort の確定値は失わない。
+    three_shanten_value_before_isolated_honor: bool,
     pub current_tenpai_offense_weighted_total: Option<u64>,
     pub current_tenpai_expected_self_tsumo_value: Option<u64>,
     pub current_tenpai_continuation_self_tsumo_value: Option<u64>,
@@ -382,6 +386,9 @@ pub(crate) struct DiscardSelectionCandidateView<'a> {
 ///   → [1向聴 StableOrder fallback のみ] UntilRyukyokuExpectedSelfTsumoValue
 ///   → StableOrder
 /// ```
+///
+/// ただし3向聴の ForwardTargets cohort 全候補で Progress 値が確定する場合、その値を
+/// IsolatedHonor より先に比較する。同値・unknown 時は上記の既存順へ戻る。
 ///
 /// 各軸は両候補の向聴数が等しく、対応する前方集計値が両方にある場合だけ決着させる。打点込みの
 /// 軸だけは向聴数で限定せず、集計した経路 (1向聴の前方評価と2手目の打牌候補) でのみ値が入る。
@@ -415,7 +422,17 @@ pub(crate) fn compare_discard_selection_candidate_views_before_stable_order(
     candidate: &DiscardSelectionCandidateView,
     current_best: &DiscardSelectionCandidateView,
 ) -> Option<DiscardComparison> {
-    compare_discard_before_acceptance(&candidate.evaluation, &current_best.evaluation)
+    let before_acceptance =
+        compare_discard_before_acceptance(&candidate.evaluation, &current_best.evaluation);
+    if before_acceptance
+        .is_some_and(|comparison| comparison.reason == DiscardComparisonReason::IsolatedHonor)
+        && candidate.three_shanten_value_before_isolated_honor
+        && current_best.three_shanten_value_before_isolated_honor
+    {
+        return compare_three_shanten_progress_self_tsumo_value(candidate, current_best)
+            .or(before_acceptance);
+    }
+    before_acceptance
         .or_else(|| compare_expected_self_tsumo_value(candidate, current_best))
         .or_else(|| compare_two_shanten_expected_self_tsumo_value(candidate, current_best))
         .or_else(|| compare_three_shanten_progress_self_tsumo_value(candidate, current_best))
@@ -772,6 +789,23 @@ pub(crate) fn resolved_selection_candidate_views<'a>(
                 three_shanten_progress_self_tsumo_value: three_shanten_metrics
                     .get(index)
                     .and_then(|metric| metric.progress_self_tsumo_value),
+                three_shanten_value_before_isolated_honor: evaluations[index]
+                    .min_shanten_after_discard()
+                    == 3
+                    && three_shanten_metrics[index]
+                        .progress_self_tsumo_value
+                        .is_some()
+                    && evaluations
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, other)| {
+                            compare_forward_targets(&evaluations[index], other).is_none()
+                        })
+                        .all(|(other, _)| {
+                            three_shanten_metrics[other]
+                                .progress_self_tsumo_value
+                                .is_some()
+                        }),
                 current_tenpai_offense_weighted_total: current_tenpai.offense_weighted_total,
                 current_tenpai_expected_self_tsumo_value: current_tenpai.expected_self_tsumo_value,
                 current_tenpai_continuation_self_tsumo_value: current_tenpai
@@ -1420,11 +1454,22 @@ fn requires_tenpai_wait(evaluations: &[DiscardEvaluation]) -> bool {
             == Some(1)
 }
 
+// 3向聴だけは Progress 値で比較するため、IsolatedHonor で先に絞り込まない。
+fn compare_forward_targets(
+    candidate: &DiscardEvaluationView<'_>,
+    current_best: &DiscardEvaluationView<'_>,
+) -> Option<DiscardComparison> {
+    compare_discard_before_acceptance(candidate, current_best).filter(|comparison| {
+        comparison.reason != DiscardComparisonReason::IsolatedHonor
+            || candidate.min_shanten_after_discard() != 3
+    })
+}
+
 /// この打牌候補が前方評価の対象かどうか。
 ///
-/// pre-acceptance 軸 (Shanten → IsolatedTile → IsolatedHonor) まで最善候補と同順位の候補だけが
-/// `true` になる。打牌選択が深い前方評価を行う候補そのもので、観測する経路もこの1本を通り、
-/// 同じ条件を別実装しない。
+/// pre-acceptance 軸まで最善候補と同順位の候補だけが `true` になる。3向聴では
+/// Shanten / IsolatedTile、他の向聴数では従来の Shanten / IsolatedTile / IsolatedHonor
+/// で絞る。打牌選択と観測で同じ条件を使う。
 pub fn forward_target_mask(evaluations: &[DiscardEvaluation]) -> Vec<bool> {
     forward_target_mask_for_views(&evaluation_views(evaluations))
 }
@@ -1437,7 +1482,7 @@ pub(crate) fn forward_target_mask_for_views(
         return Vec::new();
     };
     for index in 1..evaluations.len() {
-        if compare_discard_before_acceptance(&evaluations[index], &evaluations[best_index])
+        if compare_forward_targets(&evaluations[index], &evaluations[best_index])
             .is_some_and(|comparison| comparison.candidate_is_better)
         {
             best_index = index;
@@ -1448,9 +1493,7 @@ pub(crate) fn forward_target_mask_for_views(
     }
     evaluations
         .iter()
-        .map(|evaluation| {
-            compare_discard_before_acceptance(evaluation, &evaluations[best_index]).is_none()
-        })
+        .map(|evaluation| compare_forward_targets(evaluation, &evaluations[best_index]).is_none())
         .collect()
 }
 
@@ -2501,6 +2544,7 @@ mod tests {
                 expected_self_tsumo_value: metric.expected_self_tsumo_value,
                 two_shanten_expected_self_tsumo_value: None,
                 three_shanten_progress_self_tsumo_value: None,
+                three_shanten_value_before_isolated_honor: false,
                 current_tenpai_offense_weighted_total: None,
                 current_tenpai_expected_self_tsumo_value: None,
                 current_tenpai_continuation_self_tsumo_value: None,
@@ -3364,6 +3408,71 @@ mod tests {
                 comparison.reason,
                 DiscardComparisonReason::AcceptanceRemaining,
                 "shanten={shanten}"
+            );
+        }
+    }
+
+    #[test]
+    fn three_shanten_progress_compares_isolated_honor_and_number_before_isolated_honor_priority() {
+        let isolated = |name: &str, shanten| {
+            let mut value = evaluation(name, shanten, &[("6p", 3)]);
+            value.discards_isolated_tile = true;
+            value
+        };
+        let evaluations = [isolated("C", 3), isolated("1m", 3), isolated("P", 3)];
+        assert_eq!(forward_target_mask(&evaluations), vec![true; 3]);
+
+        // 値が確定すれば孤立数牌切りを選べる。同値なら従来どおり字牌切り。
+        // 数牌側が unknown でも、従来の字牌 cohort 内の確定値比較を失わない。
+        for (values, expected, reversed_expected) in [
+            ([Some(10), Some(30), Some(20)], 1, 1),
+            ([Some(30), Some(30), Some(20)], 0, 2),
+            ([Some(10), None, Some(20)], 2, 0),
+            ([Some(10), Some(30), None], 0, 0),
+        ] {
+            let metrics = values.map(three_shanten_metrics);
+            assert_eq!(
+                best_discard_selection_index_with_three_shanten_metrics(
+                    &evaluations,
+                    &[],
+                    &[],
+                    &[],
+                    &metrics,
+                ),
+                Some(expected),
+            );
+            // 同一の候補を逆順に渡しても既知/unknownの混在で順位が循環しない。
+            let reversed = [
+                evaluations[2].clone(),
+                evaluations[1].clone(),
+                evaluations[0].clone(),
+            ];
+            let reversed_metrics = [metrics[2], metrics[1], metrics[0]];
+            // 最後のケースでは字牌同士が完全同値なので StableOrder に従う。
+            assert_eq!(
+                best_discard_selection_index_with_three_shanten_metrics(
+                    &reversed,
+                    &[],
+                    &[],
+                    &[],
+                    &reversed_metrics,
+                ),
+                Some(reversed_expected),
+            );
+        }
+
+        // 二・四向聴の先行軸・前方評価対象は変更しない。
+        for shanten in [2, 4] {
+            let evaluations = [isolated("C", shanten), isolated("1m", shanten)];
+            assert_eq!(forward_target_mask(&evaluations), vec![true, false]);
+            assert_eq!(
+                best_discard_selection_index_with_two_shanten_metrics(
+                    &evaluations,
+                    &[],
+                    &[],
+                    &[two_shanten_metrics(Some(1)), two_shanten_metrics(Some(100))],
+                ),
+                Some(0),
             );
         }
     }

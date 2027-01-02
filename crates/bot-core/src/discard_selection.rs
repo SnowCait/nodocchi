@@ -7533,6 +7533,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn three_shanten_progress_retains_the_more_valuable_isolated_honor() {
+        // 東1局4巡目、179m 123479p 1268s C の1mツモ。
+        // 両方孤立・非ドラの三向聴候補だが、従来の IsolatedHonor では中切りに決着していた。
+        let hand = [24, 35, 36, 42, 45, 50, 63, 69, 72, 79, 94, 102, 133].map(tile);
+        let drawn = tile(1);
+        let indicator = tile(83);
+        let discards = [
+            vec![tile(116), tile(128), tile(120)],
+            vec![tile(104), tile(2), tile(3)],
+            vec![tile(107), tile(123), tile(118)],
+            vec![tile(119), tile(122), tile(132)],
+        ];
+        let visible = hand
+            .iter()
+            .copied()
+            .chain([drawn, indicator])
+            .chain(discards.iter().flatten().copied())
+            .collect();
+        let context = GameContext::from_parts_with_table_state(
+            Some(drawn),
+            hand.to_vec(),
+            vec![indicator],
+            TileType::from_mjai_type_str("E").ok(),
+            TileType::from_mjai_type_str("E").ok(),
+            visible,
+            Some(0),
+            Some(0),
+            discards,
+            [false; 4],
+        )
+        .with_table_state_facts(TableStateFacts {
+            remaining_tiles: Some(57),
+            honba: Some(0),
+            kyotaku_points: Some(0),
+            scores: Some([25000; 4]),
+            kyoku: Some(1),
+        })
+        .with_history_furiten_facts(HistoryFuritenFacts {
+            same_turn: Some(false),
+            riichi_missed_win: Some(false),
+        });
+        let actions: Vec<_> = hand
+            .iter()
+            .copied()
+            .chain([drawn])
+            .map(|tile| LegalAction::Dahai { tile })
+            .collect();
+        let legal = legal_discard_evaluations(&context, &actions);
+        let metrics = production_selection_metrics(&context, &legal.tiles, &legal.evaluations);
+        let value = |discard: &str| {
+            let index = legal
+                .evaluations
+                .iter()
+                .position(|evaluation| evaluation.discard.to_mjai_string() == discard)
+                .unwrap();
+            let evaluation = &legal.evaluations[index];
+            assert_eq!(evaluation.min_shanten_after_discard(), 3);
+            assert!(evaluation.discards_isolated_tile);
+            assert_eq!(evaluation.discarded_dora_count, 0);
+            metrics.three_shanten[index]
+                .progress_self_tsumo_value
+                .unwrap()
+        };
+        assert!(value("1m") > value("C"));
+        assert_eq!(selected_discard(&context, &actions), "1m");
+    }
+
+    #[test]
     fn three_shanten_progress_resolves_tied_iishanten_discards() {
         // 東3局2巡目。5s → 5p/1s の後で 8m と 7s の浅い比較が同値になり、
         // StableOrder だけで8mを選ぶと初手7s切りを僅かに過大評価していた局面。

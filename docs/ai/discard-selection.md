@@ -561,12 +561,12 @@ Progress-only 尺度にも同じ処理を使います。鳴きの確定翻数下
 採用した経路の値が unknown なら候補全体も unknown です。
 
 production の通常打牌では、最善向聴数が3向聴で前方評価の対象候補が複数ある場合だけ、
-Shanten / IsolatedTile / IsolatedHonor まで同順位の ForwardTargets cohort 全候補について
-この値を求め、既存 comparator の1つの軸として比較します。位置は
-`ExpectedSelfTsumoValue` / 2向聴の軸と同じ段で、
-[WeightedProspectiveValue](#1向聴-weightedprospectivevalue) より前です。値が同値の候補同士は
-この軸で決着せず、cohort 全候補の値を確定できない場合はその軸を無効にして、どちらも
-[WeightedNextAcceptance](#2向聴以上-weightednextacceptance) 以下の既存軸へ戻ります。
+Shanten / IsolatedTile まで同順位の ForwardTargets cohort 全候補について
+この値を求めます。孤立字牌切りと孤立数牌切りも含めて全件で値が確定する場合は、
+IsolatedHonor より先に値を比較します。同値の場合は IsolatedHonor を含む既存の比較順で決めます。
+拡大した cohort に unknown があれば従来の IsolatedHonor を優先し、従来の cohort 内で
+全件確定した Progress 値は引き続き比較します。その cohort 内にも unknown があれば、
+従来どおり値軸を無効にして後続の既存軸へ戻ります。
 確定しない値を0点として順位付けすることはありません。
 起点の向聴数が違うため、1向聴の `ExpectedSelfTsumoValue` とも2向聴の値とも別 field で
 保持し、向聴数の違う候補の間では比較しません。押し引き、リーチ判断にも使いません。
