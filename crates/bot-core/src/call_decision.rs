@@ -2292,8 +2292,8 @@ fn evaluate_two_shanten_call_staying_two_shanten(
 //
 // 鳴き後の最良打牌が2向聴になる候補だけ Call 側の値を載せ、Pass との比較は
 // [`apply_three_shanten_self_tsumo_policy`] が行う。2向聴にならない候補はそこで確定する。
-// 選択に使う metric は2向聴の打牌候補にだけ求まるので、鳴いても3向聴のままの局面で前方評価
-// が走ることはない。
+// 2向聴 Progress 値は2向聴の打牌候補だけに求まり、鳴き後も3向聴なら IsolatedHonor までの
+// 従来 cohort から診断用打牌を選ぶ。
 fn evaluate_three_shanten_call_to_two_shanten(
     ctx: &GameContext,
     inputs: &ThreeShantenCallInputs,
@@ -4829,10 +4829,10 @@ mod tests {
     const THREE_SHANTEN_CALL_CHI_TARGET: u8 = 24;
     const THREE_SHANTEN_CALL_CHI_CONSUMED: [u8; 2] = [20, 28];
 
-    // 23m 67m 23p 67p 1s 5s 9s CC の3向聴。副露は無く、C を Pon しても雀頭が消えるだけで
-    // 3向聴のまま。
+    // 23m 67m 23p 67p 1s 赤5s E CC の3向聴。副露は無く、C を Pon しても雀頭が消えるだけで
+    // 3向聴のまま。孤立数牌と孤立字牌が混在する。
     const THREE_SHANTEN_STAYS_PON_HAND: [u8; 13] =
-        [4, 8, 20, 24, 40, 44, 56, 60, 72, 88, 104, 132, 133];
+        [4, 8, 20, 24, 40, 44, 56, 60, 72, 88, 108, 132, 133];
 
     // 速度優先 policy の残り自摸 12 回をちょうど満たす山の残枚数。
     const THREE_SHANTEN_SPEED_REMAINING: u32 = 48;
@@ -5007,6 +5007,28 @@ mod tests {
         assert_eq!(decision.selected, None);
         // 判定を要求しない候補なので、確定打点の下限も畳まない。
         assert_eq!(folds, 0);
+        assert_eq!(
+            candidate
+                .post_call_discard
+                .as_ref()
+                .map(|evaluation| evaluation.discard),
+            TileType::new(EAST),
+        );
+
+        // 通常打牌の3向聴 Progress 比較なら孤立数牌も対象だが、鳴き後の2向聴比較では
+        // IsolatedHonor で既に決着する。前方評価を一切行わず、従来の東切りを維持する。
+        let case = post_call_two_shanten_case(ctx, &action);
+        assert_eq!(
+            bot_logic::forward_target_mask(&case.evaluations)
+                .into_iter()
+                .filter(|&target| target)
+                .count(),
+            2,
+        );
+        let (value, _, search, verdicts) = case.measured_selection(Some(3));
+        assert_eq!(value, None);
+        assert_eq!(search.draw_variants, 0, "{search:?}");
+        assert_eq!(verdicts.len(), 1);
     }
 
     // 鳴き後2向聴の打牌選択を production と同じ入力で組み立て直すための材料。

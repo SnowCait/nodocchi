@@ -1474,15 +1474,36 @@ pub fn forward_target_mask(evaluations: &[DiscardEvaluation]) -> Vec<bool> {
     forward_target_mask_for_views(&evaluation_views(evaluations))
 }
 
+/// 2向聴 Progress の比較対象。鳴き後も3向聴など、3向聴 Progress 値を比較しない
+/// 候補集合では IsolatedHonor までの従来の先行軸で絞る。
+pub(crate) fn two_shanten_progress_forward_target_mask(
+    evaluations: &[DiscardEvaluation],
+) -> Vec<bool> {
+    forward_target_mask_for_views_by(
+        &evaluation_views(evaluations),
+        compare_discard_before_acceptance,
+    )
+}
+
 /// 借用 view のまま [`forward_target_mask`] を求める。絞り込み規則は共通。
 pub(crate) fn forward_target_mask_for_views(
     evaluations: &[DiscardEvaluationView<'_>],
+) -> Vec<bool> {
+    forward_target_mask_for_views_by(evaluations, compare_forward_targets)
+}
+
+fn forward_target_mask_for_views_by(
+    evaluations: &[DiscardEvaluationView<'_>],
+    compare: impl Fn(
+        &DiscardEvaluationView<'_>,
+        &DiscardEvaluationView<'_>,
+    ) -> Option<DiscardComparison>,
 ) -> Vec<bool> {
     let Some(mut best_index) = (!evaluations.is_empty()).then_some(0) else {
         return Vec::new();
     };
     for index in 1..evaluations.len() {
-        if compare_forward_targets(&evaluations[index], &evaluations[best_index])
+        if compare(&evaluations[index], &evaluations[best_index])
             .is_some_and(|comparison| comparison.candidate_is_better)
         {
             best_index = index;
@@ -1493,7 +1514,7 @@ pub(crate) fn forward_target_mask_for_views(
     }
     evaluations
         .iter()
-        .map(|evaluation| compare_forward_targets(evaluation, &evaluations[best_index]).is_none())
+        .map(|evaluation| compare(evaluation, &evaluations[best_index]).is_none())
         .collect()
 }
 
