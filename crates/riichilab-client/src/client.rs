@@ -445,7 +445,8 @@ where
                         observation,
                     } => {
                         let budget = request_time_budget(time.as_ref());
-                        debug!(
+                        info!(
+                            name: DETAIL_EVENT_NAME,
                             request_id,
                             possible_actions = possible_actions.len(),
                             grace_ms = ?budget.grace_ms,
@@ -575,7 +576,8 @@ where
                                 "slow request_action response"
                             );
                         } else {
-                            debug!(
+                            info!(
+                                name: DETAIL_EVENT_NAME,
                                 request_id,
                                 response_type,
                                 context_ms,

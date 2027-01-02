@@ -81,6 +81,19 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
                 ))
                 .await
                 .unwrap();
+            if mode == "ranked" {
+                socket
+                    .send(Message::Text(
+                        r#"{"type":"request_action","request_id":7,"time":{"grace_ms":60000,"bank_ms":15000,"deadline_ms":75000},"possible_actions":[{"type":"none"}],"observation":""}"#.into(),
+                    ))
+                    .await
+                    .unwrap();
+                let response = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&response).unwrap(),
+                    serde_json::json!({"type": "none", "request_id": 7})
+                );
+            }
             socket
                 .send(Message::Text(r#"{"type":"end_kyoku"}"#.into()))
                 .await
@@ -190,6 +203,36 @@ async fn captures_each_game_through_its_exit_event_and_continues_on_save_failure
                 assert!(log.contains("end_game"), "{log}");
             }
             assert_replay_url(&log, mode == "ranked");
+            if mode == "ranked" {
+                let received = log
+                    .lines()
+                    .find(|line| line.contains("request_action received"))
+                    .unwrap();
+                let timing = log
+                    .lines()
+                    .find(|line| line.contains("request_action response timing"))
+                    .unwrap();
+                for field in [
+                    "request_id=7",
+                    "possible_actions=1",
+                    "grace_ms=Some(60000)",
+                    "bank_ms=Some(15000)",
+                    "deadline_ms=Some(75000)",
+                ] {
+                    assert!(received.contains(field), "{received}");
+                }
+                for field in [
+                    "request_id=7",
+                    r#"response_type="none""#,
+                    "context_ms=",
+                    "policy_ms=",
+                    "serialize_ms=",
+                    "send_ms=",
+                    "total_ms=",
+                ] {
+                    assert!(timing.contains(field), "{timing}");
+                }
+            }
             if matches!(exit, ClientExitCondition::ValidationResult) {
                 assert!(log.contains("validation_result: passed"), "{log}");
             }

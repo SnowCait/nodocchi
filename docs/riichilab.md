@@ -63,7 +63,7 @@ cargo run -p riichilab-client --bin riichilab-client -- \
 starting riichilab-client version=0.1.0 git_revision=896a6ef94a00b45f4e14af6064f42439af150559
 ```
 
-`RUST_LOG` を指定しない場合、console は接続・対局や各局の開始・対局結果などの進捗と WARN / ERROR を中心に表示します。action 送信・正常受理通知・副露・和了・流局・局終了の詳細な INFO log は console から除きます。`--log-dir <PATH>` を指定すると file 側には従来の詳細な INFO log と判断調査用 preset を記録します。`--log-dir` の有無によって既定の console 表示は変わりません。
+`RUST_LOG` を指定しない場合、console は接続・対局や各局の開始・対局結果などの進捗と WARN / ERROR を中心に表示します。request の受信・応答時間、action 送信・正常受理通知・副露・和了・流局・局終了の詳細な INFO log は console から除きます。`--log-dir <PATH>` を指定すると file 側には従来の詳細な INFO log と判断調査用 preset を記録します。`--log-dir` の有無によって既定の console 表示は変わりません。
 
 | 出力先 | `RUST_LOG` 未指定時の filter |
 | --- | --- |
@@ -114,8 +114,12 @@ slow log は slow request が初めて発生した時点で作成し、slow requ
 
 | log | 内容 |
 | --- | --- |
+| `request_action received` | event 解析後の request 処理開始時刻、`request_id`、合法 action 数、grace / bank / deadline |
 | `action sent` | `request_id`、`request_action_id`、`actor`、`action_type`、`tile`、`tsumogiri` に加え、`response` へ WebSocket へ送信した JSON payload そのもの |
+| `request_action response timing` | 通常応答の `request_id` と context / policy / serialize / send / total の各時間 (ms)。slow / deadline 超過時は既存の WARN / ERROR に同じ時間を記録する |
 | `meld applied` | server から受信した chi / pon / daiminkan の `actor`、`target`、`pai`、`consumed` |
+
+`request_action received` から応答 timing、`action_ack` の server 側の `elapsed_ms` を同じ `request_id` で照合できます。client 側の total は request 処理開始から応答送信・記録までで、受信前の待機や event 解析等は含みません。
 
 `response` は送信直前の serialize 結果をそのまま記録するため、Chi / Pon / Daiminkan では `pai` と `consumed` を exact に確認できます。`MjaiAction` からの再構築ではありません。
 
